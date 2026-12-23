@@ -1,26 +1,77 @@
 # Runs only for a release: push a tag like v0.1.0, or publish a release with a new tag on GitHub.
-# Tests, builds the Mac app and attaches it.
+# Tests and builds on a Mac and on Windows, then attaches what passed.
 name: Release
 on:
   push:
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 60
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: The tag matches Cargo.toml
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+      - name: The tag matches Cargo.toml, and has release notes
+        run: test -s "docs/releases/$GITHUB_REF_NAME.md" && test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r' | head -n 1)"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked
-      - run: scripts/bundle.sh
-      - run: ditto -c -k --keepParent dist/Sheldock.app "Sheldock-$GITHUB_REF_NAME-mac-$(uname -m).zip"
-      - name: Attach it to the release
+        timeout-minutes: 45
+      - name: Mac app
+        if: runner.os == 'macOS'
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" Sheldock-*.zip --clobber
+          scripts/bundle.sh
+          ditto -c -k --keepParent dist/Sheldock.app "Sheldock-$GITHUB_REF_NAME-mac-$(uname -m).zip"
+      - name: Windows program
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          mkdir Sheldock
+          cp target/release/sheldock.exe Sheldock/Sheldock.exe
+          cp LICENSE THIRD_PARTY.md Sheldock/
+          7z a "Sheldock-$GITHUB_REF_NAME-windows-x64.zip" Sheldock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: Sheldock-*.zip
+          if-no-files-found: error
+  publish:
+    needs: build
+    # One system failing doesn't hold back the other.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Attach them to the release
+        run: |
+          ls Sheldock-*.zip
+          # The notes, then only the downloads there really are, with sums to check them by.
+          {
+            cat "docs/releases/$TAG.md"
+            printf '\n## Downloads\n\n| | SHA-256 |\n|---|---|\n'
+            for f in Sheldock-*.zip; do
+              printf '| [%s](https://github.com/%s/releases/download/%s/%s) | `%s` |\n' "$f" "$GH_REPO" "$TAG" "$f" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+          } > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" --verify-tag --title "Sheldock ${TAG#v}" --notes-file notes.md
+          fi
+          gh release upload "$TAG" Sheldock-*.zip --clobber
         env:
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}

@@ -16,6 +16,13 @@ To keep your own hosts out of it while you work, point it at other files:
 SHELDOCK_DATA=/tmp/sheldock SHELDOCK_SSH_CONFIG=/dev/null cargo run
 ```
 
+A Mac can check the Windows build compiles, though not run it:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo clippy --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+```
+
 The code is laid out by hand with long lines, so please don't run `cargo fmt` over it.
 
 ## Where things are
@@ -24,6 +31,7 @@ The code is laid out by hand with long lines, so please don't run `cargo fmt` ov
 |---|---|
 | `src/app.rs` | State, and what happens to it |
 | `src/ui.rs`, `src/theme.rs` | Drawing, colours |
+| `src/keys.rs` | Which keys are the app's, on each system |
 | `src/session.rs` | The pseudo-terminal and `ssh` |
 | `src/screen.rs` | Terminal cells to rows, keys to bytes |
 | `src/probe.rs` | Questions to the host |
@@ -42,13 +50,13 @@ The code is laid out by hand with long lines, so please don't run `cargo fmt` ov
 
 ## Releasing
 
-Set `version` in `Cargo.toml`, note the changes in `CHANGELOG.md`, commit, then push a tag to match:
+Set `version` in `Cargo.toml`, note the changes in `CHANGELOG.md`, write the release notes in `docs/releases/v0.2.0.md`, commit, then push a tag to match:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
-GitHub runs the tests, builds the Mac app and attaches it to the release. Nothing runs on other pushes or pull requests, so run the checks above yourself.
+GitHub runs the tests, builds for Mac and Windows and attaches both to the release. Nothing runs on other pushes or pull requests, so run the checks above yourself.
 
 By contributing you agree that your work is released under the [MIT license](LICENSE).

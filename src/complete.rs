@@ -26,9 +26,19 @@ pub struct Suggestion {
     pub line: String,
 }
 
+/// How the shell quotes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Dialect {
+    #[default]
+    Posix,
+    /// The backtick escapes, and a backslash separates folders.
+    PowerShell,
+}
+
 /// Facts about the host a session is on.
 #[derive(Default)]
 pub struct Facts {
+    pub dialect: Dialect,
     /// Oldest first.
     pub history: Vec<String>,
     pub commands: Vec<String>,
@@ -52,7 +62,8 @@ struct Word {
 
 /// The words of the last command on the line: what follows the last `|`, `;`, `&` or `(`.
 /// The final word is the one being typed, empty after a space.
-fn words(line: &str) -> Vec<Word> {
+fn words(line: &str, d: Dialect) -> Vec<Word> {
+    let escape = if d == Dialect::Posix { '\\' } else { '`' };
     let mut out: Vec<Word> = Vec::new();
     let mut cur: Option<Word> = None;
     let mut quote = None;
@@ -62,9 +73,9 @@ fn words(line: &str) -> Vec<Word> {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some('\''), c) => push(c),
-            (_, '\\') => {
+            (_, c) if c == escape => {
                 let next = chars.next().map(|(_, n)| n);
-                push(next.unwrap_or('\\'));
+                push(next.unwrap_or(escape));
             }
             (Some(_), c) => push(c),
             (None, '\'' | '"') => {
@@ -83,11 +94,15 @@ fn words(line: &str) -> Vec<Word> {
     out
 }
 
-fn escape(s: &str) -> String {
+fn escape(s: &str, d: Dialect) -> String {
+    let (mark, special) = match d {
+        Dialect::Posix => ('\\', "'\"\\$&|;()<>*?[]{}`!#"),
+        Dialect::PowerShell => ('`', "'\"$&|;()<>{}`@#,"),
+    };
     let mut out = String::new();
     for c in s.chars() {
-        if c.is_whitespace() || "'\"\\$&|;()<>*?[]{}`!#".contains(c) {
-            out.push('\\');
+        if c.is_whitespace() || special.contains(c) {
+            out.push(mark);
         }
         out.push(c);
     }
@@ -148,27 +163,27 @@ fn slot(words: &[Word]) -> Slot<'_> {
 }
 
 /// `src/ma` → (`src/`, `ma`).
-fn split_path(w: &str) -> (&str, &str) {
-    w.rfind('/').map_or(("", w), |i| w.split_at(i + 1))
+fn split_path(w: &str, d: Dialect) -> (&str, &str) {
+    w.rfind(|c| c == '/' || c == '\\' && d == Dialect::PowerShell).map_or(("", w), |i| w.split_at(i + 1))
 }
 
-fn looks_like_path(w: &str) -> bool {
-    w.contains('/') || w.starts_with('~') || w.starts_with('.')
+fn looks_like_path(w: &str, d: Dialect) -> bool {
+    d == Dialect::PowerShell && w.contains('\\') || w.contains('/') || w.starts_with('~') || w.starts_with('.')
 }
 
 /// What the line needs from the host before [`suggest`] can answer in full.
-pub fn needs(line: &str) -> Option<Need> {
+pub fn needs(line: &str, d: Dialect) -> Option<Need> {
     if line.trim().is_empty() {
         return None;
     }
-    let words = words(line);
+    let words = words(line, d);
     let s = slot(&words);
     let w = &s.word.text;
     if w.starts_with('-') {
         return None;
     }
-    if looks_like_path(w) || (!s.command && matches!(s.args, Gen::Path | Gen::Dir)) {
-        let dir = if w == "~" { "~/" } else { split_path(w).0 };
+    if looks_like_path(w, d) || (!s.command && matches!(s.args, Gen::Path | Gen::Dir)) {
+        let dir = if w == "~" { "~/" } else { split_path(w, d).0 };
         return Some(Need::Dir(dir.to_owned()));
     }
     match s.args {
@@ -187,8 +202,11 @@ pub fn suggest(line: &str, facts: &Facts) -> Vec<Suggestion> {
     if line.trim().is_empty() || line.contains('\n') {
         return Vec::new();
     }
-    let words = words(line);
+    let d = facts.dialect;
+    let words = words(line, d);
     let s = slot(&words);
+    // PowerShell's commands don't mind their case.
+    let begins = |c: &str, w: &str| if d == Dialect::Posix { c.starts_with(w) } else { c.get(..w.len()).is_some_and(|c| c.eq_ignore_ascii_case(w)) };
     let word = s.word.text.as_str();
     let head = &line[..s.word.start];
     let mut out: Vec<Suggestion> = Vec::new();
@@ -204,10 +222,10 @@ pub fn suggest(line: &str, facts: &Facts) -> Vec<Suggestion> {
                 add(flag, about, Kind::Flag, format!("{flag} "));
             }
         }
-    } else if looks_like_path(word) || (!s.command && matches!(s.args, Gen::Path | Gen::Dir)) {
-        let (dir, base) = if word == "~" { ("~/", "") } else { split_path(word) };
+    } else if looks_like_path(word, d) || (!s.command && matches!(s.args, Gen::Path | Gen::Dir)) {
+        let (dir, base) = if word == "~" { ("~/", "") } else { split_path(word, d) };
         // The directory keeps the quoting it was typed with only if it had none to lose.
-        let lead = if let Some(rest) = dir.strip_prefix("~/") { format!("~/{}", escape(rest)) } else { escape(dir) };
+        let lead = if let Some(rest) = dir.strip_prefix("~/") { format!("~/{}", escape(rest, d)) } else { escape(dir, d) };
         let only_dirs = s.args == Gen::Dir;
         for name in ranked(facts.dirs.get(dir).map_or(&[][..], |v| v), base) {
             let is_dir = name.ends_with('/');
@@ -215,7 +233,8 @@ pub fn suggest(line: &str, facts: &Facts) -> Vec<Suggestion> {
                 continue;
             }
             let end = if is_dir { "" } else { " " };
-            add(name, if is_dir { "Folder" } else { "File" }, if is_dir { Kind::Dir } else { Kind::File }, format!("{lead}{}{end}", escape(name)));
+            let own = if d == Dialect::PowerShell && is_dir { format!("{}\\", name.trim_end_matches('/')) } else { name.to_owned() };
+            add(&own, if is_dir { "Folder" } else { "File" }, if is_dir { Kind::Dir } else { Kind::File }, format!("{lead}{}{end}", escape(&own, d)));
         }
     } else if s.command {
         // Known commands first, then everything else on the host's PATH.
@@ -224,7 +243,7 @@ pub fn suggest(line: &str, facts: &Facts) -> Vec<Suggestion> {
                 add(x.name, x.about, Kind::Command, format!("{} ", x.name));
             }
         }
-        for c in facts.commands.iter().filter(|c| !word.is_empty() && c.starts_with(word) && specs::find(c).is_none()) {
+        for c in facts.commands.iter().filter(|c| !word.is_empty() && begins(c, word) && specs::find(c).is_none()) {
             add(c, "Command", Kind::Command, format!("{c} "));
         }
     } else if let Some(spec) = s.spec {
@@ -244,14 +263,14 @@ pub fn suggest(line: &str, facts: &Facts) -> Vec<Suggestion> {
             _ => "",
         };
         if s.args == Gen::Command {
-            for c in facts.commands.iter().filter(|c| !word.is_empty() && c.starts_with(word)) {
+            for c in facts.commands.iter().filter(|c| !word.is_empty() && begins(c, word)) {
                 add(c, "Command", Kind::Command, format!("{c} "));
             }
         }
         for v in ranked(facts.values.get(&s.args).map_or(&[][..], |v| v), word) {
             // `1234 nginx`: the value, then what it is.
             let (value, about) = v.split_once('\t').unwrap_or((v, what));
-            add(value, about, Kind::Value, format!("{} ", escape(value)));
+            add(value, about, Kind::Value, format!("{} ", escape(value, d)));
         }
         if word.is_empty() {
             for (flag, about) in spec.flags {
@@ -311,6 +330,7 @@ mod tests {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         Facts {
             history: v(&["git status", "git push origin main", "ls", "git push origin main"]),
+            dialect: Dialect::Posix,
             commands: v(&["git", "gitk", "nginx", "ls"]),
             dirs: [
                 (String::new(), v(&["src/", "my file.txt", "setup.sh", ".env"])),
@@ -358,20 +378,37 @@ mod tests {
 
     #[test]
     fn asks_for_what_it_lacks() {
-        assert_eq!(needs("cat src/m"), Some(Need::Dir("src/".into())));
-        assert_eq!(needs("cd "), Some(Need::Dir(String::new())));
-        assert_eq!(needs("./se"), Some(Need::Dir("./".into())));
-        assert_eq!(needs("git checkout "), Some(Need::Values(Gen::Branch)));
-        assert_eq!(needs("git "), None);
-        assert_eq!(needs("gi"), None);
-        assert_eq!(needs("ls -l"), None);
+        assert_eq!(needs("cat src/m", Dialect::Posix), Some(Need::Dir("src/".into())));
+        assert_eq!(needs("cd ", Dialect::Posix), Some(Need::Dir(String::new())));
+        assert_eq!(needs("./se", Dialect::Posix), Some(Need::Dir("./".into())));
+        assert_eq!(needs("git checkout ", Dialect::Posix), Some(Need::Values(Gen::Branch)));
+        assert_eq!(needs("git ", Dialect::Posix), None);
+        assert_eq!(needs("gi", Dialect::Posix), None);
+        assert_eq!(needs("ls -l", Dialect::Posix), None);
+    }
+
+    #[test]
+    fn powershell_has_its_own_quoting_and_separator() {
+        let mut f = facts();
+        f.dialect = Dialect::PowerShell;
+        f.commands.push("Get-ChildItem".into());
+        f.dirs.insert("src\\".into(), vec!["my app/".into(), "main.rs".into()]);
+        let lines = |l: &str| suggest(l, &f).into_iter().map(|s| s.line).collect::<Vec<_>>();
+        assert_eq!(lines("cat my"), ["cat my` file.txt "]);
+        assert_eq!(lines("cd s"), ["cd src\\"]);
+        assert_eq!(lines("cat src\\my"), ["cat src\\my` app\\"]);
+        assert_eq!(lines("get-ch"), ["Get-ChildItem "]);
+        assert_eq!(needs("cat C:\\Users\\me\\no", f.dialect), Some(Need::Dir("C:\\Users\\me\\".into())));
+        for l in ["`", "a`", "'C:\\", "\\", "é`"] {
+            suggest(l, &f);
+        }
     }
 
     #[test]
     fn odd_lines_dont_panic() {
         for l in ["'", "\"a b", "a\\", "|", "é", "sudo -", "a 'b c' d\\ e", "&& ", "FOO=1 ", "~", "日本 "] {
             suggest(l, &facts());
-            needs(l);
+            needs(l, Dialect::Posix);
         }
     }
 }

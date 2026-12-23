@@ -1,4 +1,5 @@
 //! The whole app without a window: real shells, and a real sshd on a spare port.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use crate::app::{App, Tab};
+use crate::app::{App, Place, Tab};
 use crate::{hosts, theme};
 
 fn scratch() -> PathBuf {
@@ -88,6 +89,7 @@ fn shows(s: &str) -> impl Fn(&App) -> bool + '_ {
     move |a| a.tab().is_some_and(|t| screen(t).contains(s))
 }
 
+#[cfg(unix)]
 #[test]
 fn a_local_shell_runs_completes_and_recalls() {
     let dir = scratch().join("work");
@@ -102,6 +104,7 @@ fn a_local_shell_runs_completes_and_recalls() {
     ui.typed("echo $((40+2))x");
     ui.key(Key::Enter);
     ui.until("output", shows("42x"));
+    ui.until("the folder shown follows, with nothing typed", |a| a.tab().unwrap().cwd.ends_with("/work"));
 
     // Paths come from where the shell is now, a folder leading on to its contents.
     ui.typed("cat pro");
@@ -178,8 +181,8 @@ fn hosts_are_added_edited_and_deleted() {
     assert!(ui.rt.state.form.is_none());
     let saved = hosts::load_saved().unwrap();
     assert_eq!((saved.len(), saved[0].name.as_str(), saved[0].address().as_str()), (1, "web", "deploy@203.0.113.7:2200"));
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(fs::metadata(hosts::data_dir().join("hosts.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(hosts::data_dir().join("hosts.json")).unwrap().permissions()) & 0o777, 0o600);
 
     ui.press(&format!("edit-{}", saved[0].id));
     ui.press("form-name");
@@ -205,6 +208,86 @@ fn keygen(path: &Path) {
     assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(path).status().unwrap().success());
 }
 
+#[cfg(windows)]
+#[test]
+fn powershell_runs_completes_and_is_interrupted() {
+    let dir = scratch().join("work");
+    fs::create_dir_all(dir.join("projects/my app")).unwrap();
+    let mut ui = Ui::new();
+    ui.press("welcome-shell");
+    ui.until("the prompt", |a| a.tab().is_some_and(|t| !t.facts.commands.is_empty() && !t.cwd.is_empty() && screen(t).contains('>')));
+    ui.typed(&format!("cd '{}'", dir.display()));
+    ui.key(Key::Enter);
+    ui.until("it says where it is", |a| a.tab().unwrap().cwd.ends_with("work"));
+    ui.typed("echo ('4'+'2x')");
+    ui.key(Key::Enter);
+    ui.until("output", shows("42x"));
+    ui.typed("cd pro");
+    ui.until("the folder", |a| a.tab().unwrap().suggestions.iter().any(|s| s.line == "cd projects\\"));
+    ui.key(Key::Tab);
+    ui.until("its contents", |a| a.tab().unwrap().suggestions.iter().any(|s| s.line == "cd projects\\my` app\\"));
+
+    // Ctrl+C as Windows sends it: the line goes, then what's running does.
+    let ctrl_c = |ui: &mut Ui| ui.chord(Key::Command('c'), |m| (m.ctrl, m.cmd) = (true, true));
+    ctrl_c(&mut ui);
+    assert_eq!(ui.line(), "");
+    ui.typed("Start-Sleep 60; echo never");
+    ui.key(Key::Enter);
+    std::thread::sleep(Duration::from_millis(500));
+    ctrl_c(&mut ui);
+    ui.typed("echo ('af'+'ter')");
+    ui.key(Key::Enter);
+    ui.until("the shell is free again", shows("\nafter"));
+}
+
+#[test]
+fn the_switcher_goes_back_and_finds_by_name() {
+    let mut ui = Ui::new();
+    ui.press("welcome-shell");
+    ui.until("the first shell", |a| a.tab().is_some_and(|t| t.connected));
+    ui.press("local-shell");
+    ui.until("the second", |a| a.tabs.len() == 2 && a.tab().is_some_and(|t| t.connected));
+    let ids: Vec<u32> = ui.rt.state.tabs.iter().map(|t| t.id).collect();
+    let front = |ui: &Ui| ui.rt.state.tab().unwrap().id;
+    assert_eq!(front(&ui), ids[1]);
+
+    // Control-Tab, Return goes to the session before this one, and again comes back.
+    for want in [ids[0], ids[1]] {
+        ui.chord(Key::Tab, |m| m.ctrl = true);
+        assert!(ui.rt.find("switch-query").is_some());
+        ui.key(Key::Enter);
+        assert!(ui.rt.state.switcher.is_none());
+        assert_eq!(front(&ui), want);
+    }
+    ui.typed("ec");
+    assert_eq!(ui.line(), "ec", "typing goes to the session it went to");
+
+    // Again and again moves along the list, and wraps; Shift goes back.
+    ui.chord(Key::Tab, |m| m.ctrl = true);
+    ui.chord(Key::Tab, |m| m.ctrl = true);
+    let places = ui.rt.state.places();
+    assert_eq!(places[..2], [Place::Session(ids[1]), Place::Session(ids[0])]);
+    assert_eq!(ui.rt.state.switcher.as_ref().unwrap().picked, 2 % places.len());
+    ui.chord(Key::Tab, |m| (m.ctrl, m.shift) = (true, true));
+    assert_eq!(ui.rt.state.switcher.as_ref().unwrap().picked, 1);
+
+    // Typing searches, from the top; an address nobody saved is offered as it is.
+    ui.typed("new lo");
+    ui.frame();
+    assert_eq!(ui.rt.state.places(), [Place::Local]);
+    ui.typed("zz@203.0.113.9");
+    ui.frame();
+    assert!(ui.rt.state.places().is_empty(), "spaces don't make an address");
+    ui.key(Key::Escape);
+    assert!(ui.rt.state.switcher.is_none(), "Escape leaves everything as it was");
+    assert_eq!((front(&ui), ui.line()), (ids[1], "ec"));
+    ui.chord(Key::Command('p'), |m| m.cmd = true);
+    ui.typed("zz@203.0.113.9");
+    ui.frame();
+    assert_eq!(ui.rt.state.places(), [Place::Address("zz@203.0.113.9".into())]);
+}
+
+#[cfg(unix)]
 #[test]
 fn the_theme_switches_everything_and_is_kept() {
     let mut ui = Ui::new();
@@ -235,6 +318,7 @@ fn the_theme_switches_everything_and_is_kept() {
     assert_eq!(hosts::load_settings().theme, theme::Theme::Dark);
 }
 
+#[cfg(unix)]
 #[test]
 fn connects_over_ssh_and_completes_from_the_remote_side() {
     let dir = scratch().join("sshd");

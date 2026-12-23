@@ -1,8 +1,10 @@
-//! Sheldock: SSH hosts and terminals in one native Mac window, with completion as you type.
+//! Sheldock: SSH hosts and terminals in one native window, with completion as you type.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod complete;
 mod hosts;
+mod keys;
 mod probe;
 mod screen;
 mod session;
@@ -29,8 +31,11 @@ fn build() -> rune::App<App> {
         // Edits to ~/.ssh/config show up on coming back to the window.
         .on_focus(|s, on, _| if on { app::reload_config(s) })
         // Closing the window leaves sessions running; the menu bar item brings them back.
-        .keep_running()
-        .standard_menus();
+        .keep_running();
+    // Elsewhere their Ctrl+C would never reach the shell.
+    if keys::MAC {
+        a = a.standard_menus();
+    }
     for m in menu(Theme::default()) {
         a = a.menu_item(m);
     }
@@ -39,22 +44,22 @@ fn build() -> rune::App<App> {
 
 /// The app's own menus, with the theme in use ticked.
 fn menu(theme: Theme) -> Vec<MenuItem<App>> {
-    let key = |m: MenuItem<App>, keys: &str| match keys.parse::<Shortcut>() {
+    let key = |m: MenuItem<App>, keys: String| match keys.parse::<Shortcut>() {
         Ok(k) => m.key_equivalent(k),
         Err(_) => m,
     };
-    let item = |title: &str, menu: &str, keys: &str, f: fn(&mut App, &mut Tx)| key(MenuItem::new(title, f).menu(menu), keys);
+    let item = |title: &str, menu: &str, keys: String, f: fn(&mut App, &mut Tx)| key(MenuItem::new(title, f).menu(menu), keys);
     let mut out = vec![
         // With no menu named, it goes in the app's own.
-        key(MenuItem::new("Quit Sheldock", |_: &mut App, tx: &mut Tx| tx.quit()), "mod+q"),
-        item("New Local Shell", "Shell", "mod+t", |s, _| s.connect(None)),
-        item("Add Host…", "Shell", "mod+n", |s, tx| s.open_form(None, tx)),
-        item("Find Host", "Shell", "mod+p", |_, tx| tx.focus("filter", false)),
-        item("Close Session", "Shell", "mod+w", |s, tx| if s.tabs.is_empty() { tx.close_window() } else { s.close_tab(s.active) }),
-        item("Clear Screen", "View", "mod+k", |s, _| s.clear_screen()),
-        item("Bigger Text", "View", "mod+=", |s, _| s.zoom(1.0)),
-        item("Smaller Text", "View", "mod+-", |s, _| s.zoom(-1.0)),
-        item("Actual Size", "View", "mod+0", |s, _| s.zoom(0.0)),
+        key(MenuItem::new("Quit Sheldock", |_: &mut App, tx: &mut Tx| tx.quit()), keys::shortcut('q')),
+        item("New Local Shell", "Shell", keys::shortcut('t'), |s, _| s.connect(None)),
+        item("Add Host…", "Shell", keys::shortcut('n'), |s, tx| s.open_form(None, tx)),
+        item("Go To…", "Shell", keys::shortcut('p'), |s, tx| if s.form.is_none() { s.switch(false, tx) }),
+        item("Close Session", "Shell", keys::shortcut('w'), |s, tx| if s.tabs.is_empty() { tx.close_window() } else { s.close_tab(s.active) }),
+        item("Clear Screen", "View", keys::shortcut('k'), |s, _| s.clear_screen()),
+        item("Bigger Text", "View", keys::shortcut('='), |s, _| s.zoom(1.0)),
+        item("Smaller Text", "View", keys::shortcut('-'), |s, _| s.zoom(-1.0)),
+        item("Actual Size", "View", keys::shortcut('0'), |s, _| s.zoom(0.0)),
         MenuItem::separator().menu("View"),
     ];
     out.extend(Theme::ALL.map(|t| {
@@ -90,6 +95,9 @@ fn tray_icon() -> TrayIcon {
 fn main() {
     let a = build();
     if !rune::is_headless() {
+        // A Mac app gets its icon from its bundle.
+        #[cfg(windows)]
+        rune::set_app_icon(include_bytes!("../docs/icon.png").as_slice()).ok();
         let handle = a.handle();
         a.handle().update(move |s, _| {
             let h = handle.clone();

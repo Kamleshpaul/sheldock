@@ -3,20 +3,26 @@
 //! connection (an OpenSSH control socket), so there's no second login and nothing installed.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::complete::Need;
 use crate::specs::Gen;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)] // Each platform makes two of these.
 pub enum Target {
     /// A shell on this Mac, by its process id.
     Local(u32),
     /// `socket` is the control socket, `args` name the host.
     Remote { socket: PathBuf, args: Vec<String> },
+    /// A shell on this PC that reports its folder in its title, after `mark`.
+    Folder { mark: String, at: Arc<Mutex<PathBuf>> },
+    /// A host that can't be asked.
+    Silent,
 }
 
 #[derive(Debug)]
@@ -124,6 +130,10 @@ fn script_for(need: &Need) -> String {
 }
 
 fn answer(target: &Target, ask: Ask) -> Option<Answer> {
+    if let Target::Folder { at, .. } = target {
+        let at = at.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        return Some(answer_here(&at, ask));
+    }
     match ask {
         Ask::Hello => {
             let out = run(target, HELLO)?;
@@ -138,6 +148,73 @@ fn answer(target: &Target, ask: Ask) -> Option<Answer> {
             Some(Answer::Need { cwd: cwd.into(), values: rest.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect(), need })
         }
     }
+}
+
+/// Everyday PowerShell commands, which aren't files on PATH.
+const CMDLETS: [&str; 22] = [
+    "Clear-Host", "Compress-Archive", "Copy-Item", "Expand-Archive", "Get-ChildItem", "Get-Command", "Get-Content", "Get-Help", "Get-Location", "Get-Process", "Get-Service",
+    "Invoke-WebRequest", "Move-Item", "New-Item", "Remove-Item", "Rename-Item", "Restart-Service", "Select-String", "Set-Location", "Start-Process", "Stop-Process", "Test-Path",
+];
+
+/// [`answer`] without a Unix shell to ask, for a folder on this computer.
+fn answer_here(at: &Path, ask: Ask) -> Answer {
+    let cwd = at.to_string_lossy().into_owned();
+    let read = |f: &str| std::fs::read_to_string(at.join(f)).unwrap_or_default();
+    let run = |exe: &str, args: &[&str]| -> Vec<String> {
+        let mut c = Command::new(exe);
+        c.args(args).current_dir(at).stdin(Stdio::null()).stderr(Stdio::null());
+        // Without this, a console window flashes up.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+        c.output().map(|o| String::from_utf8_lossy(&o.stdout).lines().take(400).map(str::to_owned).collect()).unwrap_or_default()
+    };
+    let need = match ask {
+        Ask::Hello => {
+            let kept = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt"));
+            let kept = kept.and_then(|p| std::fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            // A line ending in a backtick goes on to the next: not a command by itself.
+            let mut history: Vec<String> = kept.lines().rev().filter(|l| !l.trim().is_empty() && !l.ends_with('`') && l.len() < 400).take(3000).map(str::to_owned).collect();
+            history.reverse();
+            let mut commands: Vec<String> = CMDLETS.map(str::to_owned).to_vec();
+            for e in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+                let p = PathBuf::from(e.file_name());
+                let runs = p.extension().is_some_and(|x| ["exe", "cmd", "bat", "ps1"].iter().any(|r| x.eq_ignore_ascii_case(r)));
+                if runs && let Some(s) = p.file_stem() {
+                    commands.push(s.to_string_lossy().into_owned());
+                }
+            }
+            commands.sort();
+            commands.dedup();
+            return Answer::Hello { cwd, history, commands };
+        }
+        Ask::Need(n) => n,
+    };
+    let values = match &need {
+        Need::Dir(d) => {
+            let dir = match d.strip_prefix("~/").or_else(|| d.strip_prefix("~\\")) {
+                Some(rest) => crate::hosts::home().join(rest),
+                None => at.join(d),
+            };
+            let name = |e: std::fs::DirEntry| format!("{}{}", e.file_name().to_string_lossy(), if e.path().is_dir() { "/" } else { "" });
+            let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().take(2000).map(name).collect();
+            v.sort();
+            v
+        }
+        Need::Values(Gen::Branch) => run("git", &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"]),
+        Need::Values(Gen::Container) => run("docker", &["ps", "-a", "--format", "{{.Names}}\t{{.Status}}"]),
+        Need::Values(Gen::Image) => run("docker", &["images", "--format", "{{.Repository}}:{{.Tag}}\t{{.Size}}"]),
+        Need::Values(Gen::Service) => run("docker", &["compose", "config", "--services"]),
+        Need::Values(Gen::Script) => {
+            let json: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+            json["scripts"].as_object().into_iter().flatten().map(|(k, v)| format!("{k}\t{}", v.as_str().unwrap_or_default())).collect()
+        }
+        Need::Values(Gen::Target) => {
+            let named = |l: &str| l.split_once(':').filter(|(n, rest)| !rest.starts_with('=') && n.starts_with(|c: char| c.is_ascii_alphanumeric()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))).map(|(n, _)| n.to_owned());
+            read("Makefile").lines().filter_map(named).collect()
+        }
+        Need::Values(_) => Vec::new(),
+    };
+    Answer::Need { need, cwd, values }
 }
 
 /// A command from a bash, zsh or fish history line.
@@ -177,6 +254,7 @@ fn run(target: &Target, script: &str) -> Option<String> {
             cmd.args(args).arg("exec sh -s");
             input.push_str("SHELL_PID=\n");
         }
+        Target::Folder { .. } | Target::Silent => return None,
     }
     input.push_str(FIND_CWD);
     input.push_str(script);
@@ -211,6 +289,28 @@ mod tests {
         assert_eq!(history_line("  when: 170"), None);
     }
 
+    #[test]
+    fn reads_a_folder_without_a_shell() {
+        let dir = std::env::temp_dir().join(format!("sheldock-here-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("my app")).unwrap();
+        std::fs::write(dir.join("my app/a.txt"), "").unwrap();
+        std::fs::write(dir.join("Makefile"), "build: x\n\techo\nX := 1\n").unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"scripts":{"dev":"vite"}}"#).unwrap();
+        let t = Target::Folder { mark: "m:".into(), at: Arc::new(Mutex::new(dir.clone())) };
+        let get = |need| match answer(&t, Ask::Need(need)) {
+            Some(Answer::Need { values, .. }) => values,
+            x => panic!("{x:?}"),
+        };
+        assert_eq!(get(Need::Dir(String::new())), ["Makefile", "my app/", "package.json"]);
+        assert_eq!(get(Need::Dir("my app/".into())), ["a.txt"]);
+        assert_eq!(get(Need::Values(Gen::Target)), ["build"]);
+        assert_eq!(get(Need::Values(Gen::Script)), ["dev\tvite"]);
+        assert!(matches!(answer(&t, Ask::Hello), Some(Answer::Hello { commands, .. }) if commands.iter().any(|c| c == "Get-ChildItem")));
+        assert!(answer(&Target::Silent, Ask::Hello).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn asks_a_local_shell_where_it_is_and_what_is_there() {
         let dir = std::env::temp_dir().join(format!("sheldock probe {}", std::process::id()));

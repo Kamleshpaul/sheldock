@@ -11,8 +11,9 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use rune::{Drag, Key, KeyEvent, Phase, TextEdit, Tray, TrayItem, Tx, Waker, WheelEvent};
 
-use crate::complete::{self, Facts, Kind, Need, Suggestion};
+use crate::complete::{self, Dialect, Facts, Kind, Need, Suggestion};
 use crate::hosts::{self, Host};
+use crate::keys::{self, MAC};
 use crate::probe::{self, Answer, Ask};
 use crate::screen::{self, Frame, Painter};
 use crate::session::{self, Note, Session, Size};
@@ -39,6 +40,8 @@ pub struct Tab {
     asked_at: u64,
     /// When to ask again, because of that.
     recheck: Option<Instant>,
+    /// A command ran since the folder was last read, so it may have moved.
+    ran: bool,
     asker: Option<Sender<Ask>>,
     pub suggestions: Vec<Suggestion>,
     pub ghost: Option<String>,
@@ -57,6 +60,8 @@ pub struct Tab {
     painter: Painter,
     wheel: f32,
     pub unread: bool,
+    /// When it was last in front, by the app's own count.
+    used: u64,
 }
 
 impl Tab {
@@ -93,7 +98,11 @@ impl Tab {
     }
 
     fn ask(&mut self) {
-        let Some(need) = complete::needs(&self.input.text) else { return };
+        let Some(need) = complete::needs(&self.input.text, self.facts.dialect) else { return };
+        self.ask_for(need);
+    }
+
+    fn ask_for(&mut self, need: Need) {
         let known = match &need {
             Need::Dir(d) => self.facts.dirs.contains_key(d),
             Need::Values(g) => self.facts.values.contains_key(g),
@@ -156,6 +165,7 @@ impl Tab {
             self.facts.history.push(line);
         }
         self.stale = true;
+        self.ran = true;
         self.asked = None;
         self.recall = None;
         self.hidden = false;
@@ -215,6 +225,24 @@ pub struct Form {
     pub confirm_delete: bool,
 }
 
+/// The list for getting to a session or a host by name.
+#[derive(Default)]
+pub struct Switcher {
+    pub query: TextEdit,
+    pub picked: usize,
+    seen: String,
+}
+
+/// Somewhere the switcher goes.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Place {
+    Session(u32),
+    Host(Host),
+    Local,
+    /// An address typed in full.
+    Address(String),
+}
+
 pub struct App {
     pub saved: Vec<Host>,
     pub config: Vec<Host>,
@@ -224,6 +252,10 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub form: Option<Form>,
+    pub switcher: Option<Switcher>,
+    /// Counts changes of session, to order them by last use.
+    turns: u64,
+    in_front: Option<u32>,
     pub toast: Option<(String, Instant)>,
     pub theme: Theme,
     /// The colours the terminals were last drawn in.
@@ -248,6 +280,7 @@ const RECHECK: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(4);
 
 pub fn init() -> App {
+    #[cfg(unix)]
     session::sweep_sockets();
     let (saved, load_error) = match hosts::load_saved() {
         Ok(h) => (h, None),
@@ -261,6 +294,9 @@ pub fn init() -> App {
         tabs: Vec::new(),
         active: 0,
         form: None,
+        switcher: None,
+        turns: 0,
+        in_front: None,
         toast: None,
         theme: hosts::load_settings().theme,
         drawn_light: theme::is_light(),
@@ -315,6 +351,7 @@ impl App {
 
     fn new_tab(&self, host: Option<Host>) -> Tab {
         let id = session::next_id();
+        let local = host.is_none();
         let session = Session::open(id, host.as_ref(), self.size(), self.notes.0.clone(), self.wake.clone());
         let mut values = HashMap::new();
         values.insert(Gen::Host, self.hosts().map(|h| h.name.clone()).collect());
@@ -327,12 +364,13 @@ impl App {
             connected: false,
             cwd: String::new(),
             input: TextEdit::new(""),
-            facts: Facts { values, ..Facts::default() },
+            facts: Facts { values, dialect: if cfg!(windows) && local { Dialect::PowerShell } else { Dialect::Posix }, ..Facts::default() },
             asked: None,
             stale: false,
             outputs: 0,
             asked_at: 0,
             recheck: None,
+            ran: false,
             asker: None,
             suggestions: Vec::new(),
             ghost: None,
@@ -346,6 +384,7 @@ impl App {
             painter: Painter::default(),
             wheel: 0.0,
             unread: false,
+            used: 0,
         }
     }
 
@@ -380,6 +419,60 @@ impl App {
         match found {
             Some(h) => self.connect(Some(h)),
             None => match hosts::validate("", &self.filter.text, "", "", "") {
+                Ok(h) => self.connect(Some(h)),
+                Err((_, e)) => self.say(e),
+            },
+        }
+    }
+
+    /// Opens the switcher, or moves along it if it's open.
+    pub fn switch(&mut self, back: bool, tx: &mut Tx) {
+        if self.switcher.is_some() {
+            return self.move_pick(if back { -1 } else { 1 }, tx);
+        }
+        // The first is where the user is, so start on the one before that.
+        let picked = self.tabs.len().min(1);
+        self.switcher = Some(Switcher { picked, ..Switcher::default() });
+        tx.focus("switch-query", false);
+    }
+
+    pub fn move_pick(&mut self, by: isize, tx: &mut Tx) {
+        let n = self.places().len() as isize;
+        if let Some(w) = self.switcher.as_mut().filter(|_| n > 0) {
+            w.picked = (w.picked as isize + by).rem_euclid(n) as usize;
+            tx.scroll_into_view(format!("place-{}", w.picked));
+        }
+    }
+
+    /// What the switcher lists: sessions by last use, then hosts, then a local shell.
+    pub fn places(&self) -> Vec<Place> {
+        let Some(w) = &self.switcher else { return Vec::new() };
+        let q = w.query.text.trim().to_lowercase();
+        let mut tabs: Vec<&Tab> = self.tabs.iter().filter(|t| t.name().to_lowercase().contains(&q) || t.host.as_ref().is_some_and(|h| h.matches(&q))).collect();
+        tabs.sort_by_key(|t| std::cmp::Reverse(t.used));
+        let mut out: Vec<Place> = tabs.iter().map(|t| Place::Session(t.id)).collect();
+        out.extend(self.hosts().filter(|h| h.matches(&q)).cloned().map(Place::Host));
+        if "new local shell".contains(&q) {
+            out.push(Place::Local);
+        }
+        if out.is_empty() && hosts::validate("", &q, "", "", "").is_ok() {
+            out.push(Place::Address(w.query.text.trim().to_owned()));
+        }
+        out
+    }
+
+    pub fn go(&mut self, i: usize) {
+        let Some(place) = self.places().get(i).cloned() else { return };
+        self.switcher = None;
+        match place {
+            Place::Session(id) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.select_tab(i);
+                }
+            }
+            Place::Host(h) => self.connect(Some(h)),
+            Place::Local => self.connect(None),
+            Place::Address(a) => match hosts::validate("", &a, "", "", "") {
                 Ok(h) => self.connect(Some(h)),
                 Err((_, e)) => self.say(e),
             },
@@ -502,6 +595,22 @@ impl App {
         text.map(|s| tx.copy(s)).is_some()
     }
 
+    /// Copies what's selected in the terminal. False means the key is still to be handled: off a
+    /// Mac, Ctrl+C with nothing selected interrupts, so copying also clears the selection.
+    fn copy_or_not(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let copied = self.copy_selection(tx);
+        if copied && !MAC {
+            let (font, cell) = (self.font, self.cell());
+            if let Some(t) = self.tab_mut() {
+                if let Ok(s) = &t.session {
+                    s.term.lock().selection = None;
+                }
+                t.redraw(font, cell);
+            }
+        }
+        copied || MAC || ev.mods.shift
+    }
+
     fn scroll(&mut self, by: Scroll) {
         let (font, cell) = (self.font, self.cell());
         if let Some(t) = self.tab_mut() {
@@ -523,7 +632,10 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
             Note::Screen => {}
             Note::Title(id, t) => {
                 if let Some(tab) = s.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.title = t;
+                    match tab.session.as_ref().ok().and_then(|s| s.folder_from(&t)) {
+                        Some(folder) => tab.cwd = folder,
+                        None => tab.title = t,
+                    }
                 }
             }
             Note::Exited(id, code) => {
@@ -557,6 +669,20 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         t.suggest();
         changed = true;
     }
+    if let Some(w) = s.switcher.as_mut().filter(|w| w.query.text != w.seen) {
+        w.seen.clone_from(&w.query.text);
+        w.picked = 0;
+        changed = true;
+    }
+    let front = s.tab().map(|t| t.id);
+    if front != s.in_front {
+        s.in_front = front;
+        s.turns += 1;
+        let turn = s.turns;
+        if let Some(t) = s.tab_mut() {
+            t.used = turn;
+        }
+    }
     let active = s.active;
     for (i, t) in s.tabs.iter_mut().enumerate() {
         let Ok(session) = &t.session else { continue };
@@ -568,14 +694,19 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
             t.recheck.get_or_insert(Instant::now() + RECHECK);
             changed = true;
         }
-        // Only while there's a line to complete: a quiet session asks nothing.
+        // Only while there's a line to complete, or once after a command, for the folder shown.
         if let Some(at) = t.recheck {
             let left = at.saturating_duration_since(Instant::now());
-            if i != active || t.raw() || t.input.text.is_empty() {
+            if i != active || t.raw() || (t.input.text.is_empty() && !t.ran) {
                 t.recheck = None;
             } else if left.is_zero() {
                 t.recheck = None;
-                t.ask();
+                t.ran = false;
+                if t.input.text.is_empty() {
+                    t.ask_for(Need::Dir(String::new()));
+                } else {
+                    t.ask();
+                }
             } else {
                 tx.wake_after(left);
             }
@@ -607,7 +738,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         }
     }
     // Focus follows what can be typed into: the terminal for programs, the line for commands.
-    if s.form.is_none() {
+    if s.form.is_none() && s.switcher.is_none() {
         let want = s.tab().map(|t| (t.id, t.raw()));
         if want != s.focused {
             s.focused = want;
@@ -674,14 +805,25 @@ pub fn tray_pick(s: &mut App, id: &str, tx: &mut Tx) {
 
 /// Shortcuts that work wherever focus is.
 pub fn on_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Key::Command(c) = ev.key else { return false };
     if s.form.is_some() {
+        return false;
+    }
+    if ev.key == Key::Tab && ev.mods.ctrl {
+        s.switch(ev.mods.shift, tx);
+        return true;
+    }
+    let Some(c) = keys::app_command(ev, MAC) else { return false };
+    if c == 'p' {
+        s.switch(false, tx);
+        return true;
+    }
+    // In the switcher, the rest belong to its search field.
+    if s.switcher.is_some() {
         return false;
     }
     match c {
         't' => s.connect(None),
         'n' => s.open_form(None, tx),
-        'p' => tx.focus("filter", false),
         'w' if !s.tabs.is_empty() => s.close_tab(s.active),
         'w' => tx.close_window(),
         'k' => s.clear_screen(),
@@ -696,11 +838,32 @@ pub fn on_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Keys in the switcher, before its search field has them.
+pub fn switcher_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Down => s.move_pick(1, tx),
+        Key::Up => s.move_pick(-1, tx),
+        Key::Tab => s.move_pick(if ev.mods.shift { -1 } else { 1 }, tx),
+        Key::Enter => {
+            let i = s.switcher.as_ref().map_or(0, |w| w.picked);
+            s.go(i);
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Keys in the command line, before the editor has them.
 pub fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('c') && s.tab().is_some_and(|t| t.input.selected().is_empty()) {
-        return s.copy_selection(tx);
+    if ev.is_command('c') {
+        if s.tab().is_some_and(|t| !t.input.selected().is_empty()) {
+            return false;
+        }
+        if s.copy_or_not(ev, tx) {
+            return true;
+        }
     }
+    let ev = &keys::for_terminal(ev, MAC);
     let page = match ev.key {
         Key::PageUp => Some(Scroll::PageUp),
         Key::PageDown => Some(Scroll::PageDown),
@@ -731,6 +894,8 @@ pub fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     t.suggest();
                 }
                 "d" | "\x04" if t.input.text.is_empty() => send(t, "\x04"),
+                // Off a Mac it's also undo, while there's something to undo.
+                "z" if !MAC && !t.input.text.is_empty() => return false,
                 "z" | "\x1a" => send(t, "\x1a"),
                 "l" | "\x0c" => send(t, "\x0c"),
                 "u" | "\x15" => {
@@ -798,8 +963,8 @@ pub fn accept(s: &mut App, i: usize, tx: &mut Tx) {
 
 /// Keys while the terminal itself has focus.
 pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('c') {
-        return s.copy_selection(tx);
+    if ev.is_command('c') && s.copy_or_not(ev, tx) {
+        return true;
     }
     if ev.is_command('v') {
         let id = s.tab().map(|t| t.id);
@@ -810,6 +975,7 @@ pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         });
         return true;
     }
+    let ev = &keys::for_terminal(ev, MAC);
     let Some(t) = s.tab() else { return false };
     if !t.live() {
         if ev.key == Key::Enter {
@@ -929,9 +1095,10 @@ pub fn toggle_direct(s: &mut App, _: &mut Tx) {
 }
 
 pub fn edit_config(_: &mut App, tx: &mut Tx) {
-    // TextEdit, not the default app: a file with no extension may have none.
+    // A plain editor, not the default app: a file with no extension may have none.
     let path = hosts::config_path();
-    if std::process::Command::new("/usr/bin/open").arg("-t").arg(&path).spawn().is_err() {
+    let (editor, args): (_, &[&str]) = if cfg!(windows) { ("notepad.exe", &[]) } else { ("/usr/bin/open", &["-t"]) };
+    if std::process::Command::new(editor).args(args).arg(&path).spawn().is_err() {
         tx.reveal_path(&path).ok();
     }
 }

@@ -2,9 +2,10 @@
 
 use rune::{Align, Color, Cursor, Cx, El, Icon, KeyEvent, Shadow, Side, TextEdit, Tx, col, el, grid, icon, row, spacer, text, text_input};
 
-use crate::app::{self, App, Form, PAD, Tab};
+use crate::app::{self, App, Form, PAD, Place, Switcher, Tab};
 use crate::complete::Kind;
 use crate::hosts::Host;
+use crate::keys;
 use crate::theme::{self as c, SMALL, TITLE, Theme, UI, UI_MED};
 
 macro_rules! icons {
@@ -64,6 +65,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(f) = &s.form {
         root = root.child(form(f));
     }
+    if let Some(w) = &s.switcher {
+        root = root.child(switcher(s, w));
+    }
     root
 }
 
@@ -89,7 +93,7 @@ fn sidebar(s: &App) -> El {
     let mut list = col().key("hosts").w_full().grow(1.0).min_h(0.0).px(8.0).pb(8.0).gap(1.0).scroll(Default::default());
     let saved: Vec<&Host> = s.saved.iter().filter(|h| h.matches(q)).collect();
     let config: Vec<&Host> = s.config.iter().filter(|h| h.matches(q)).collect();
-    list = list.child(section("Saved", icon_button("add-host", &PLUS, "Add host (⌘N)").on_press(|s: &mut App, tx: &mut Tx| s.open_form(None, tx))));
+    list = list.child(section("Saved", icon_button("add-host", &PLUS, &format!("Add host ({})", keys::label('N'))).on_press(|s: &mut App, tx: &mut Tx| s.open_form(None, tx))));
     if let Some(e) = &s.load_error {
         list = list.child(text(e.clone()).font(SMALL).color(c::BAD()).wrap().px(8.0));
     } else if s.saved.is_empty() {
@@ -110,7 +114,7 @@ fn sidebar(s: &App) -> El {
         );
     }
     let local = row().key("local-shell").role("button").label("New local shell").focusable(true).mx(8.0).my(8.0).h(34.0).px(8.0).gap(8.0).radius(7.0).items_center().hover(c::HOVER())
-        .child(icon(&PROMPT, 16.0).color(c::MUTED())).child(text("New local shell").font(UI).color(c::TEXT())).child(spacer()).child(text("⌘T").font(SMALL).color(c::FAINT()))
+        .child(icon(&PROMPT, 16.0).color(c::MUTED())).child(text("New local shell").font(UI).color(c::TEXT())).child(spacer()).child(text(keys::label('T')).font(SMALL).color(c::FAINT()))
         .on_press(|s: &mut App| s.connect(None));
     col().key("sidebar").w(248.0).h_full().fill(c::SIDEBAR()).border_sides([0.0, 1.0, 0.0, 0.0], c::LINE())
         .child(row().key("drag").w_full().h(44.0).pr(12.0).items_center().window_drag().child(spacer()).child(theme_button())).child(search).child(el().h(12.0)).child(list).child(local)
@@ -154,7 +158,7 @@ fn tabs(s: &App) -> El {
                 .fill(if on { c::ACTIVE() } else { Color::TRANSPARENT }).hover(if on { c::ACTIVE() } else { c::HOVER() })
                 .child(icon(if t.host.is_some() { &SERVER } else { &PROMPT }, 16.0).color(dot))
                 .child(text(t.name()).font(if t.unread { UI_MED } else { UI }).color(if on || t.unread { c::TEXT() } else { c::MUTED() }).truncate())
-                .child(icon_button(format!("close-{}", t.id), &CLOSE, "Close (⌘W)").on_press(move |s: &mut App| s.close_tab(i)))
+                .child(icon_button(format!("close-{}", t.id), &CLOSE, &format!("Close ({})", keys::label('W'))).on_press(move |s: &mut App| s.close_tab(i)))
                 .on_press(move |s: &mut App| s.select_tab(i)),
         );
     }
@@ -164,7 +168,7 @@ fn tabs(s: &App) -> El {
 // ── Session ─────────────────────────────────────────────────────────────────────────────────
 
 fn welcome(s: &App) -> El {
-    let hint = if s.saved.is_empty() && s.config.is_empty() { "Add your first host, or open a shell on this Mac." } else { "Pick a host on the left, or open a shell on this Mac." };
+    let hint = if s.saved.is_empty() && s.config.is_empty() { "Add your first host, or open a shell on this computer." } else { "Pick a host on the left, or open a shell on this computer." };
     col().key("welcome").w_full().grow(1.0).center().gap(8.0).child(text("No open sessions").font(TITLE).color(c::TEXT())).child(text(hint).font(UI).color(c::MUTED())).child(
         row().pt(12.0).gap(8.0).child(button("welcome-add", Some(&PLUS), "Add host", true).on_press(|s: &mut App, tx: &mut Tx| s.open_form(None, tx))).child(button("welcome-shell", Some(&PROMPT), "Open local shell", false).on_press(|s: &mut App| s.connect(None))),
     )
@@ -321,6 +325,50 @@ fn suggestions(s: &App, t: &Tab) -> El {
     hints = hints.child(hint("esc", "hide"));
     let _ = s;
     col().key("suggestions").role("listbox").label("Suggestions").w(480.0).padding(5.0).radius(10.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow()).anchored("composer-row", Side::Top, Align::Start, 34.0).child(list).child(hints)
+}
+
+// ── Switcher ────────────────────────────────────────────────────────────────────────────────
+
+fn switcher(s: &App, w: &Switcher) -> El {
+    const ROW: f32 = 40.0;
+    let places = s.places();
+    let mut list = col().key("places").role("listbox").label("Sessions and hosts").w_full().h(places.len().clamp(1, 8) as f32 * ROW).scroll(Default::default());
+    if places.is_empty() {
+        list = list.child(row().h(ROW).px(10.0).items_center().child(text("Nothing by that name").font(UI).color(c::MUTED())));
+    }
+    for (i, p) in places.iter().enumerate() {
+        let on = i == w.picked;
+        let (glyph, ink, name, about, what) = match p {
+            Place::Session(id) => {
+                let Some(t) = s.tabs.iter().find(|t| t.id == *id) else { continue };
+                let ink = if !t.live() { c::BAD() } else if !t.connected { c::ACCENT() } else { c::OK() };
+                let about = if t.host.is_none() { short_path(&t.cwd) } else { t.host.as_ref().map(Host::address).unwrap_or_default() };
+                (if t.host.is_some() { &SERVER } else { &PROMPT }, ink, t.name(), about, "Open")
+            }
+            Place::Host(h) => (&SERVER, c::FAINT(), h.name.clone(), h.address(), "Connect"),
+            Place::Local => (&PROMPT, c::FAINT(), "New local shell".to_owned(), String::new(), "Start"),
+            Place::Address(a) => (&LINK, c::ACCENT(), a.clone(), String::new(), "Connect"),
+        };
+        let about = if about == name { String::new() } else { about };
+        list = list.child(
+            row().key(format!("place-{i}")).role("option").label(format!("{what} {name} {about}")).a11y_selected(on).w_full().h(ROW).px(10.0).gap(10.0).radius(7.0).items_center().fill(if on { c::ACTIVE() } else { Color::TRANSPARENT }).hover(if on { c::ACTIVE() } else { c::HOVER() })
+                .child(icon(glyph, 16.0).color(ink))
+                .child(text(name).font(UI_MED).color(c::TEXT()).truncate().max_w(220.0))
+                .child(text(about).font(SMALL).color(c::MUTED()).truncate().grow(1.0).min_w(0.0))
+                .child(text(what).font(SMALL).color(if on { c::MUTED() } else { c::FAINT() }))
+                .on_press(move |s: &mut App| s.go(i)),
+        );
+    }
+    let search = row().w_full().h(36.0).px(10.0).gap(8.0).items_center().child(icon(&SEARCH, 16.0).color(c::FAINT())).child(
+        text_input(&w.query, UI).key("switch-query").label("Go to a session or host").single_line().spellcheck(false).grow(1.0).color(c::TEXT()).placeholder("Go to a session or host", c::FAINT())
+            .on_edit_opt(|s: &mut App| s.switcher.as_mut().map(|w| &mut w.query)),
+    );
+    let body = col().key("switcher").role("dialog").label("Go to").modal(true, |s: &mut App| s.switcher = None).w(520.0).padding(6.0).gap(6.0).radius(12.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow())
+        .on_key_preview(app::switcher_key)
+        .child(search)
+        .child(el().w_full().h(1.0).fill(c::LINE()))
+        .child(list);
+    el().key("switcher-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(Color::BLACK.alpha(if c::is_light() { 0.12 } else { 0.3 })).child(col().w_full().pt(96.0).items_center().child(body))
 }
 
 // ── Host form ───────────────────────────────────────────────────────────────────────────────

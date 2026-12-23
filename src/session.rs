@@ -117,11 +117,13 @@ pub fn next_id() -> u32 {
 }
 
 /// Control sockets live here: a short path, since a socket's can't pass 104 bytes.
+#[cfg(unix)]
 fn socket_dir() -> PathBuf {
     hosts::home().join(".sheldock")
 }
 
 /// Removes sockets left behind by a Sheldock that's no longer running.
+#[cfg(unix)]
 pub fn sweep_sockets() {
     for e in std::fs::read_dir(socket_dir()).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -132,30 +134,58 @@ pub fn sweep_sockets() {
     }
 }
 
+/// `-F file`, when the tests name one.
+fn config_args() -> Vec<String> {
+    std::env::var_os("SHELDOCK_SSH_CONFIG").map_or(Vec::new(), |f| vec!["-F".into(), f.to_string_lossy().into_owned()])
+}
+
+/// What to run, and how to ask questions of it. The process id is filled in once it has one.
+#[cfg(unix)]
+fn command(id: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
+    let Some(h) = host else {
+        let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        return Ok((Shell::new(sh, vec!["-l".into()]), Target::Local(0)));
+    };
+    let dir = socket_dir();
+    hosts::private_dir(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+    let socket = dir.join(format!("ctl-{}-{id}", std::process::id()));
+    let mut args: Vec<String> = Vec::new();
+    for o in ["ControlMaster=yes".to_owned(), format!("ControlPath={}", socket.display()), "ControlPersist=no".into(), "ServerAliveInterval=30".into()] {
+        args.extend(["-o".into(), o]);
+    }
+    let mut to_host = config_args();
+    to_host.extend(h.ssh_args());
+    args.extend(to_host.iter().cloned());
+    Ok((Shell::new("/usr/bin/ssh".into(), args), Target::Remote { socket, args: to_host }))
+}
+
+/// Windows' OpenSSH can't share a connection, so a remote host there isn't asked anything.
+/// PowerShell says where it is in its title, under a name nothing else can guess: a host the
+/// user goes on to can set titles too, and mustn't choose which folders get read.
+#[cfg(windows)]
+fn command(_: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
+    use std::hash::{BuildHasher, RandomState};
+    let on_path = |exe: &str| std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(exe)).find(|p| p.is_file());
+    let text = |p: PathBuf| p.to_string_lossy().into_owned();
+    let Some(h) = host else {
+        let sh = on_path("pwsh.exe").map_or_else(|| "powershell.exe".to_owned(), text);
+        let mark = format!("sheldock-{:016x}{:016x}:", RandomState::new().hash_one(1), RandomState::new().hash_one(2));
+        let hook = format!("$global:sheldockPrompt=$function:prompt; function global:prompt {{ $Host.UI.RawUI.WindowTitle='{mark}'+$PWD.ProviderPath; & $global:sheldockPrompt }}");
+        let args = ["-NoLogo", "-NoExit", "-Command", &hook].map(str::to_owned).to_vec();
+        return Ok((Shell::new(sh, args), Target::Folder { mark, at: Arc::new(std::sync::Mutex::new(hosts::home())) }));
+    };
+    let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32\\OpenSSH\\ssh.exe")).filter(|p| p.is_file());
+    let ssh = system.or_else(|| on_path("ssh.exe")).ok_or("Windows' OpenSSH Client isn't installed. Add it in Settings, under Optional features.")?;
+    let mut args = vec!["-o".into(), "ServerAliveInterval=30".into()];
+    args.extend(config_args());
+    args.extend(h.ssh_args());
+    Ok((Shell::new(text(ssh), args), Target::Silent))
+}
+
 impl Session {
     /// Runs `ssh` to `host`, or the user's shell when there's none.
     pub fn open(id: u32, host: Option<&Host>, size: Size, notes: Sender<Note>, wake: Waker) -> Result<Session, String> {
-        let (shell, socket) = match host {
-            None => {
-                let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-                (Shell::new(sh, vec!["-l".into()]), None)
-            }
-            Some(h) => {
-                use std::os::unix::fs::DirBuilderExt;
-                let dir = socket_dir();
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
-                let socket = dir.join(format!("ctl-{}-{id}", std::process::id()));
-                let mut args: Vec<String> = Vec::new();
-                for o in ["ControlMaster=yes".to_owned(), format!("ControlPath={}", socket.display()), "ControlPersist=no".into(), "ServerAliveInterval=30".into()] {
-                    args.extend(["-o".into(), o]);
-                }
-                if let Some(f) = std::env::var_os("SHELDOCK_SSH_CONFIG") {
-                    args.extend(["-F".into(), f.to_string_lossy().into_owned()]);
-                }
-                args.extend(h.ssh_args());
-                (Shell::new("/usr/bin/ssh".into(), args), Some(socket))
-            }
-        };
+        let (shell, target) = command(id, host)?;
         let env = HashMap::from([
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
@@ -163,17 +193,12 @@ impl Session {
             // A Mac app launched from Finder has no locale, and shells then mangle UTF-8.
             ("LANG".to_owned(), std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into())),
         ]);
-        let options = Options { shell: Some(shell), working_directory: Some(hosts::home()), drain_on_exit: true, env };
+        let options = Options { shell: Some(shell), working_directory: Some(hosts::home()), drain_on_exit: true, env, #[cfg(windows)] escape_args: true };
         let pty = tty::new(&options, size.window(), id as u64).map_err(|e| format!("Couldn't start: {e}"))?;
-        let target = match (host, socket) {
-            (Some(h), Some(socket)) => {
-                let mut args = h.ssh_args();
-                if let Some(f) = std::env::var_os("SHELDOCK_SSH_CONFIG") {
-                    args.splice(0..0, ["-F".into(), f.to_string_lossy().into_owned()]);
-                }
-                Target::Remote { socket, args }
-            }
-            _ => Target::Local(pty.child().id()),
+        #[cfg(unix)]
+        let target = match target {
+            Target::Local(_) => Target::Local(pty.child().id()),
+            t => t,
         };
         let proxy = Proxy { id, notes, wake, dirty: Arc::default(), light: Arc::new(theme::is_light().into()), pty: Arc::default(), size: Arc::new(AtomicU32::new((size.cols as u32) << 16 | size.rows as u32)) };
         let config = Config { scrolling_history: 10_000, ..Config::default() };
@@ -210,9 +235,22 @@ impl Session {
     /// The connection is up, so the host can be asked things.
     pub fn ready(&self) -> bool {
         match &self.target {
-            Target::Local(_) => true,
+            Target::Local(_) | Target::Folder { .. } => true,
             Target::Remote { socket, .. } => socket.exists(),
+            // Nothing says so outright; a line waiting for something other than a password does.
+            Target::Silent => {
+                let line = self.prompt_line();
+                !line.trim().is_empty() && !is_secret_prompt(&line)
+            }
         }
+    }
+
+    /// The folder a title reports, if it's this shell's way of saying where it is.
+    pub fn folder_from(&self, title: &str) -> Option<String> {
+        let Target::Folder { mark, at } = &self.target else { return None };
+        let path = title.strip_prefix(mark.as_str())?;
+        *at.lock().unwrap_or_else(|e| e.into_inner()) = path.into();
+        Some(path.to_owned())
     }
 
     /// The text up to the cursor on its line: where a password prompt would be.

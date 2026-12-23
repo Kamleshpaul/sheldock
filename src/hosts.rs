@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -120,11 +119,11 @@ pub fn validate(name: &str, address: &str, port: &str, identity: &str, jump: &st
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
+    std::env::home_dir().filter(|h| !h.as_os_str().is_empty()).unwrap_or_else(|| "/".into())
 }
 
 pub fn expand_home(p: &str) -> String {
-    match p.strip_prefix("~/") {
+    match p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows))) {
         Some(rest) => home().join(rest).to_string_lossy().into_owned(),
         None => p.to_owned(),
     }
@@ -132,18 +131,34 @@ pub fn expand_home(p: &str) -> String {
 
 /// Where Sheldock keeps its own files. `SHELDOCK_DATA` moves it, for tests.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("SHELDOCK_DATA").map(PathBuf::from).unwrap_or_else(|| home().join("Library/Application Support/Sheldock"))
+    std::env::var_os("SHELDOCK_DATA").map(PathBuf::from).unwrap_or_else(|| match std::env::var_os("APPDATA").filter(|_| cfg!(windows)) {
+        Some(d) => PathBuf::from(d).join("Sheldock"),
+        None => home().join("Library/Application Support/Sheldock"),
+    })
+}
+
+/// Makes a folder only its owner can open. On Windows, the user's profile already is.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.recursive(true).create(dir)
 }
 
 /// Writes a private file whole: a crash leaves the old one, not half of the new one.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut o = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.write(true).create(true).truncate(true).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
+    // Windows won't rename a file that's still open.
+    drop(f);
     fs::rename(tmp, path)
 }
 
@@ -265,7 +280,7 @@ fn directive(line: &str) -> Option<(String, Vec<String>)> {
 /// Includes are relative to `~/.ssh`, and may glob their last component.
 fn expand_include(pattern: &str) -> Vec<PathBuf> {
     let p = expand_home(pattern);
-    let p = if p.starts_with('/') { PathBuf::from(p) } else { home().join(".ssh").join(p) };
+    let p = if Path::new(&p).is_absolute() { PathBuf::from(p) } else { home().join(".ssh").join(p) };
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if !name.contains(['*', '?']) {
         return vec![p];
