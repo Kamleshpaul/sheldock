@@ -1,0 +1,69 @@
+<p align="center"><img src="docs/icon.png" width="112" alt=""></p>
+<h1 align="center">Sheldock</h1>
+<p align="center">SSH hosts and terminals in one native Mac window, with completion as you type.</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/light.png">
+    <img src="docs/dark.png" width="860" alt="Sheldock with a list of hosts on the left, a terminal, and suggestions for a half-typed docker command">
+  </picture>
+</p>
+
+## Features
+
+- **Your hosts in one place.** Add, edit and search them, or type `user@host` to connect right away. Hosts in `~/.ssh/config` are listed too.
+- **Completion from the machine you're on.** History, folders, commands, git branches, containers and services, as grey text and a list. Nothing is installed on the host.
+- **Tabs.** Several hosts and local shells at once, with a notice and a Reconnect button when one drops.
+- **Menu bar item.** Jump to a session or connect to a host from anywhere. Closing the window keeps sessions running.
+- **Light and dark themes.** Follows macOS, or pick one.
+- **Plain `ssh` underneath.** Your keys, agent, `known_hosts` and config all apply. Passwords are never seen or stored.
+
+## Install
+
+You need macOS 13 or later, Xcode's command line tools and [Rust](https://rustup.rs) 1.99 or later.
+
+```sh
+git clone https://github.com/Kamleshpaul/sheldock.git
+cd sheldock
+scripts/bundle.sh
+open dist/Sheldock.app
+```
+
+Drag `dist/Sheldock.app` into Applications to keep it. The first build compiles Rune too, so it takes a few minutes.
+
+## Keys
+
+| | |
+|---|---|
+| Tab | Complete, or take the chosen suggestion |
+| → | Take the grey text (⌥→ takes one word) |
+| ↑ ↓ | History, or choose in the list |
+| ⌃C ⌃D ⌃Z ⌃L | Sent to the shell |
+| ⌘T ⌘N ⌘P | Local shell, add host, find host |
+| ⌘W, ⌘1–9, ⇧⌘[ ] | Close and switch sessions |
+| ⌘K, ⌘+ ⌘− ⌘0 | Clear, text size |
+
+Full-screen programs (vim, htop) and password prompts take the keyboard directly. "Type directly" does the same for anything else that reacts to single keys.
+
+## Theme
+
+The sun or moon above the host list switches between light and dark. **View › Match System Theme** goes back to following macOS. Programs that ask the terminal for its background colour get the real one.
+
+## What it reads and writes
+
+| | |
+|---|---|
+| `~/Library/Application Support/Sheldock/` | Hosts you add, and the theme. Readable only by you. |
+| `~/.ssh/config` | Read, never written |
+| `~/.sheldock/` | Control sockets for open sessions |
+| On a host | Over the session's own connection: the shell's folder, file names, `PATH`, shell history, branches, containers, services. Kept in memory only. |
+
+Sheldock itself sends nothing anywhere else: no telemetry, no update check.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). Built on [Rune](https://github.com/anomalyco/rune) and [alacritty_terminal](https://github.com/alacritty/alacritty); all dependencies are listed in [THIRD_PARTY.md](THIRD_PARTY.md).

@@ -1,0 +1,19 @@
+# Push a tag like v0.1.0 to build the app and attach it to a draft release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: scripts/bundle.sh
+      - run: ditto -c -k --keepParent dist/Sheldock.app "Sheldock-$(uname -m).zip"
+      - run: gh release create "$GITHUB_REF_NAME" Sheldock-*.zip --draft --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
