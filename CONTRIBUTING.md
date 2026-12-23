@@ -40,4 +40,15 @@ The code is laid out by hand with long lines, so please don't run `cargo fmt` ov
 - Completion never opens a second connection and never changes anything on a host.
 - Colours come from `src/theme.rs`, in a light and a dark version. A test checks their contrast.
 
+## Releasing
+
+Set `version` in `Cargo.toml`, note the changes in `CHANGELOG.md`, commit, then push a tag to match:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub runs the tests, builds the Mac app and attaches it to the release. Nothing runs on other pushes or pull requests, so run the checks above yourself.
+
 By contributing you agree that your work is released under the [MIT license](LICENSE).

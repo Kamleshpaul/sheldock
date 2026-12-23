@@ -1,4 +1,5 @@
-# Push a tag like v0.1.0 to build the app and attach it to a draft release.
+# Runs only for a release: push a tag like v0.1.0, or publish a release with a new tag on GitHub.
+# Tests, builds the Mac app and attaches it.
 name: Release
 on:
   push:
@@ -6,14 +7,20 @@ on:
 permissions:
   contents: write
 jobs:
-  bundle:
+  mac:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: The tag matches Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
       - run: scripts/bundle.sh
-      - run: ditto -c -k --keepParent dist/Sheldock.app "Sheldock-$(uname -m).zip"
-      - run: gh release create "$GITHUB_REF_NAME" Sheldock-*.zip --draft --generate-notes
+      - run: ditto -c -k --keepParent dist/Sheldock.app "Sheldock-$GITHUB_REF_NAME-mac-$(uname -m).zip"
+      - name: Attach it to the release
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" Sheldock-*.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
