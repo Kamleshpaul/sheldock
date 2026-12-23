@@ -159,12 +159,25 @@ fn command(id: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
     Ok((Shell::new("/usr/bin/ssh".into(), args), Target::Remote { socket, args: to_host }))
 }
 
+/// A program can be started ignoring Ctrl+C, and what it starts then does too: a shell in which
+/// nothing can be interrupted. This puts it back, for the sessions to inherit.
+#[cfg(windows)]
+fn heed_ctrl_c() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    // With no handler, the flag alone: 0 is "don't ignore".
+    unsafe { SetConsoleCtrlHandler(None, 0) };
+}
+
 /// Windows' OpenSSH can't share a connection, so a remote host there isn't asked anything.
 /// PowerShell says where it is in its title, under a name nothing else can guess: a host the
 /// user goes on to can set titles too, and mustn't choose which folders get read.
 #[cfg(windows)]
 fn command(_: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
     use std::hash::{BuildHasher, RandomState};
+    heed_ctrl_c();
     let on_path = |exe: &str| std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(exe)).find(|p| p.is_file());
     let text = |p: PathBuf| p.to_string_lossy().into_owned();
     let Some(h) = host else {

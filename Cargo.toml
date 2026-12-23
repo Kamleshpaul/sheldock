@@ -12,10 +12,22 @@ categories = ["command-line-utilities", "gui"]
 publish = false
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
 alacritty_terminal = "0.26.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Only the parts used: no video, web, PDF or extra image formats, which take a while to compile.
+[dependencies.rune]
+git = "https://github.com/anomalyco/rune"
+rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a"
+default-features = false
+features = [
+    "a11y-tree", "aat", "accessibility", "app-drag", "autohint", "cpu-boot", "desktop-shell",
+    "devtools", "embedded-fonts", "full-runtime", "headless", "icons", "json", "layer-effects",
+    "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "partial-damage", "png", "retained-paint", "svg",
+    "terminal-grid", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list",
+    "wgsl-compiler",
+]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

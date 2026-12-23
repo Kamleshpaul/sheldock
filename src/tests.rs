@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::app::{App, Place, Tab};
-use crate::{hosts, theme};
+use crate::{hosts, keys, theme};
 
 fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sheldock-e2e-{}", std::process::id()));
@@ -233,11 +233,14 @@ fn powershell_runs_completes_and_is_interrupted() {
     assert_eq!(ui.line(), "");
     ui.typed("Start-Sleep 60; echo never");
     ui.key(Key::Enter);
-    std::thread::sleep(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_secs(2));
+    let from = Instant::now();
     ctrl_c(&mut ui);
     ui.typed("echo ('af'+'ter')");
     ui.key(Key::Enter);
     ui.until("the shell is free again", shows("\nafter"));
+    assert!(from.elapsed() < Duration::from_secs(30), "it was interrupted, not waited for");
+    assert!(!screen(ui.rt.state.tab().unwrap()).contains("\nnever"));
 }
 
 #[test]
@@ -281,7 +284,7 @@ fn the_switcher_goes_back_and_finds_by_name() {
     ui.key(Key::Escape);
     assert!(ui.rt.state.switcher.is_none(), "Escape leaves everything as it was");
     assert_eq!((front(&ui), ui.line()), (ids[1], "ec"));
-    ui.chord(Key::Command('p'), |m| m.cmd = true);
+    ui.chord(Key::Command('p'), |m| (m.cmd, m.ctrl, m.shift) = (true, !keys::MAC, !keys::MAC));
     ui.typed("zz@203.0.113.9");
     ui.frame();
     assert_eq!(ui.rt.state.places(), [Place::Address("zz@203.0.113.9".into())]);

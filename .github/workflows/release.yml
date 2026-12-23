@@ -6,6 +6,12 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
 jobs:
   build:
     strategy:
@@ -23,7 +29,8 @@ jobs:
         run: test -s "docs/releases/$GITHUB_REF_NAME.md" && test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r' | head -n 1)"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Test
-        run: cargo test --locked 2>&1 | tee test.log
+        # In release, so what's compiled here is what the app is then built from.
+        run: cargo test --release --locked 2>&1 | tee test.log
         timeout-minutes: 45
       - name: Say what failed
         # The log itself can only be read signed in; this shows on the run's page.
