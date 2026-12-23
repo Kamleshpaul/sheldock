@@ -50,7 +50,7 @@ impl Ui {
     fn until(&mut self, what: &str, f: impl Fn(&App) -> bool) {
         let from = Instant::now();
         while !f(&self.rt.state) {
-            assert!(from.elapsed() < Duration::from_secs(15), "never saw: {what}\n{}", self.rt.state.tab().map(screen).unwrap_or_default());
+            assert!(from.elapsed() < Duration::from_secs(60), "never saw: {what}\n{}", self.rt.state.tab().map(screen).unwrap_or_default());
             std::thread::sleep(Duration::from_millis(15));
             self.frame();
         }

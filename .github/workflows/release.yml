@@ -18,12 +18,18 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: The tag matches Cargo.toml, and has release notes
         run: test -s "docs/releases/$GITHUB_REF_NAME.md" && test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r' | head -n 1)"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --locked
+      - name: Test
+        run: cargo test --locked 2>&1 | tee test.log
         timeout-minutes: 45
+      - name: Say what failed
+        # The log itself can only be read signed in; this shows on the run's page.
+        if: failure()
+        run: |
+          grep -E -A 45 '^(failures:|error)' test.log | grep -v '^[[:space:]]*$' | head -c 3500 | sed 's/%/%25/g' | tr -d '\r' | awk 'BEGIN { printf "::error title=Tests on %s::", ENVIRON["RUNNER_OS"] } { printf "%s%%0A", $0 } END { print "" }'
       - name: Mac app
         if: runner.os == 'macOS'
         run: |
@@ -50,7 +56,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true

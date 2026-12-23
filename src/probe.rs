@@ -324,7 +324,9 @@ mod tests {
             Some(Answer::Need { cwd, values, .. }) => (cwd, values),
             x => panic!("{x:?}"),
         };
-        let (cwd, values) = get(Need::Dir(String::new()));
+        let (cwd, mut values) = get(Need::Dir(String::new()));
+        // `ls` sorts by the machine's language.
+        values.sort();
         assert!(cwd.ends_with(dir.file_name().unwrap().to_str().unwrap()), "{cwd}");
         assert_eq!(values, ["Makefile", "it's here/", "package.json"]);
         assert_eq!(get(Need::Dir("it's here/".into())).1, ["a b.txt"]);
