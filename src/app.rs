@@ -125,10 +125,17 @@ impl Tab {
                 self.facts.history.extend(since);
                 self.facts.commands = commands;
             }
+            Answer::Failed(need) => {
+                if self.asked.as_ref() == Some(&need) {
+                    self.asked = None;
+                }
+                return;
+            }
             Answer::Need { need, cwd, values } => {
                 if self.stale || cwd != self.cwd {
                     self.facts.dirs.clear();
-                    self.facts.values.clear();
+                    // The hosts are this app's own, and nobody else would bring them back.
+                    self.facts.values.retain(|g, _| *g == Gen::Host);
                 }
                 self.stale = self.outputs != self.asked_at;
                 if self.stale {
@@ -154,14 +161,16 @@ impl Tab {
         let Ok(s) = &self.session else { return };
         let line = self.input.text.clone();
         s.term.lock().scroll_display(Scroll::Bottom);
-        if line.contains('\n') {
+        // A tab or an escape typed bare would be a key to the shell.
+        if line.contains(char::is_control) {
             s.paste(&line);
             s.write("\r");
         } else {
             s.write(format!("{line}\r"));
         }
-        // As in a shell, a leading space keeps a command out of history.
-        if !line.trim().is_empty() && !line.starts_with(' ') && self.facts.history.last() != Some(&line) {
+        // As in a shell, a leading space keeps a command out of history. So does not being
+        // connected yet: that may be the answer to a login question worded in some new way.
+        if self.connected && !line.trim().is_empty() && !line.starts_with(' ') && self.facts.history.last() != Some(&line) {
             self.facts.history.push(line);
         }
         self.stale = true;
@@ -344,6 +353,7 @@ impl App {
     /// Opens a session in a new tab; `None` is a shell on this Mac.
     pub fn connect(&mut self, host: Option<Host>) {
         let tab = self.new_tab(host);
+        self.switcher = None;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.filter.clear();
@@ -404,18 +414,27 @@ impl App {
     }
 
     pub fn select_tab(&mut self, i: usize) {
-        if let Some(t) = self.tabs.get_mut(i) {
-            t.unread = false;
+        if i < self.tabs.len() {
             self.active = i;
         }
     }
 
-    /// Return in the search field: the first match, or the text itself as an address.
+    /// Closes what's in front: a dialog before the session behind it.
+    pub fn close_front(&mut self, tx: &mut Tx) {
+        if self.form.take().is_some() || self.switcher.take().is_some() {
+            return;
+        }
+        if self.tabs.is_empty() { tx.close_window() } else { self.close_tab(self.active) }
+    }
+
+    /// Return in the search field: the host called that, the first match, or the text itself as
+    /// an address.
     pub fn connect_filter(&mut self) {
         if self.filter.text.trim().is_empty() {
             return;
         }
-        let found = self.hosts().find(|h| h.matches(&self.filter.text)).cloned();
+        let q = &self.filter.text;
+        let found = self.hosts().find(|h| h.is_called(q)).or_else(|| self.hosts().find(|h| h.matches(q))).cloned();
         match found {
             Some(h) => self.connect(Some(h)),
             None => match hosts::validate("", &self.filter.text, "", "", "") {
@@ -455,7 +474,9 @@ impl App {
         if "new local shell".contains(&q) {
             out.push(Place::Local);
         }
-        if out.is_empty() && hosts::validate("", &q, "", "", "").is_ok() {
+        // `10.0.0.1` is somewhere to go even when there's a `10.0.0.12`.
+        let full = q.contains(['@', '.', ':']) && !self.hosts().any(|h| h.is_called(&q));
+        if (out.is_empty() || full) && hosts::validate("", &q, "", "", "").is_ok() {
             out.push(Place::Address(w.query.text.trim().to_owned()));
         }
         out
@@ -489,6 +510,7 @@ impl App {
             f.identity = TextEdit::new(h.identity.as_str());
             f.jump = TextEdit::new(h.jump.as_str());
         }
+        self.switcher = None;
         self.form = Some(f);
         tx.focus("form-address", false);
     }
@@ -584,7 +606,10 @@ impl App {
         if let Some(t) = self.tab_mut().filter(|t| t.live()) {
             if let Ok(s) = &t.session {
                 s.term.lock().grid_mut().clear_history();
-                s.write("\x0c");
+                // Not into a password.
+                if !t.secret {
+                    s.write("\x0c");
+                }
             }
             t.redraw(font, cell);
         }
@@ -673,6 +698,15 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         w.seen.clone_from(&w.query.text);
         w.picked = 0;
         changed = true;
+    }
+    // Sessions can end while it's open.
+    let last = s.places().len().saturating_sub(1);
+    if let Some(w) = s.switcher.as_mut().filter(|w| w.picked > last) {
+        w.picked = last;
+        changed = true;
+    }
+    if let Some(t) = s.tab_mut() {
+        t.unread = false;
     }
     let front = s.tab().map(|t| t.id);
     if front != s.in_front {
@@ -798,7 +832,7 @@ pub fn tray_pick(s: &mut App, id: &str, tx: &mut Tx) {
         }
     } else if id == "shell" {
         s.connect(None);
-    } else if id == "add" {
+    } else if id == "add" && s.form.is_none() {
         s.open_form(None, tx);
     }
 }
@@ -824,8 +858,7 @@ pub fn on_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match c {
         't' => s.connect(None),
         'n' => s.open_form(None, tx),
-        'w' if !s.tabs.is_empty() => s.close_tab(s.active),
-        'w' => tx.close_window(),
+        'w' => s.close_front(tx),
         'k' => s.clear_screen(),
         '=' | '+' => s.zoom(1.0),
         '-' => s.zoom(-1.0),
@@ -961,6 +994,18 @@ pub fn accept(s: &mut App, i: usize, tx: &mut Tx) {
     tx.focus("composer", false);
 }
 
+/// Pasting over the output goes where typing there does.
+pub fn paste(t: &mut Tab, text: &str, tx: &mut Tx) {
+    if t.raw() {
+        if let Ok(p) = &t.session {
+            p.paste(text);
+        }
+    } else {
+        t.input.insert(&text.replace("\r\n", "\n"));
+        tx.focus("composer", false);
+    }
+}
+
 /// Keys while the terminal itself has focus.
 pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('c') && s.copy_or_not(ev, tx) {
@@ -968,9 +1013,9 @@ pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('v') {
         let id = s.tab().map(|t| t.id);
-        tx.read_clipboard(move |s: &mut App, c, _| {
-            if let Some(Ok(p)) = s.tabs.iter().find(|t| Some(t.id) == id).map(|t| &t.session) {
-                p.paste(c.text());
+        tx.read_clipboard(move |s: &mut App, c, tx| {
+            if let Some(t) = s.tabs.iter_mut().find(|t| Some(t.id) == id) {
+                paste(t, c.text(), tx);
             }
         });
         return true;

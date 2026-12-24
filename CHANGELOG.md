@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: on Debian and Ubuntu hosts, commands in the last folder on `PATH` weren't completed
+- Fixed: host names stopped completing after `ssh` once a command had run
+- Fixed: ⌘W with a dialog open closed the session behind it
+- Fixed: file names and history from a host can't put a Return or other control characters on the command line
+- Fixed: what's typed before a connection is up isn't kept in history
+- Fixed: pasting over the output goes to the command line, as typing there does
+- Fixed: Clear Screen no longer types into a password prompt
+- Fixed: Return in the search field prefers the host with exactly that name, and Go To always offers a full address
+- Fixed: `[::1]:2222` is read as an address and a port
+- Fixed: history from fish, and multi-line commands from zsh, no longer adds stray lines
+- Fixed: completion asks again when a host didn't answer in time
+
 ## 0.2.0
 
 - Windows, with PowerShell as the local shell

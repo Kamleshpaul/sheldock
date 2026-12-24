@@ -288,7 +288,8 @@ fn unicode_columns(s: &str) -> usize {
 
 fn short_path(p: &str) -> String {
     let home = crate::hosts::home().to_string_lossy().into_owned();
-    match p.strip_prefix(&home) {
+    // `/Users/ann` is no part of `/Users/anna`.
+    match p.strip_prefix(&home).filter(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
         Some(r) => format!("~{r}"),
         None => p.to_owned(),
     }

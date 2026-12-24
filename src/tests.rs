@@ -365,3 +365,53 @@ fn connects_over_ssh_and_completes_from_the_remote_side() {
     ui.until("the end is reported", |a| a.tab().is_some_and(|t| t.ended == Some(Some(3))));
     assert!(ui.rt.find("reconnect").is_some());
 }
+
+#[test]
+fn dialogs_close_before_the_session_behind_them() {
+    let mut ui = Ui::new();
+    ui.press("welcome-shell");
+    ui.until("the shell", |a| a.tab().is_some_and(|t| t.connected));
+    let close = |ui: &mut Ui| {
+        ui.rt.update(|s, tx| s.close_front(tx));
+        ui.frame();
+    };
+    ui.chord(Key::Tab, |m| m.ctrl = true);
+    close(&mut ui);
+    assert!(ui.rt.state.switcher.is_none() && ui.rt.state.tabs.len() == 1);
+    ui.press("add-host");
+    close(&mut ui);
+    assert!(ui.rt.state.form.is_none() && ui.rt.state.tabs.len() == 1);
+    close(&mut ui);
+    assert!(ui.rt.state.tabs.is_empty());
+}
+
+#[test]
+fn an_exact_name_wins_and_a_new_address_is_always_offered() {
+    let mut ui = Ui::new();
+    let host = |a: &str, n: &str| hosts::validate(n, a, "", "", "").unwrap();
+    ui.rt.state.saved = vec![host("192.0.2.12", "web-old"), host("192.0.2.13", "web")];
+    ui.chord(Key::Tab, |m| m.ctrl = true);
+    ui.typed("192.0.2.1");
+    ui.frame();
+    assert_eq!(ui.rt.state.places().last(), Some(&Place::Address("192.0.2.1".into())));
+    ui.key(Key::Escape);
+    let first = |q: &str| ui.rt.state.saved.iter().find(|h| h.is_called(q)).map(|h| h.name.clone());
+    assert_eq!((first("web"), first("we")), (Some("web".into()), None));
+}
+
+#[cfg(unix)]
+#[test]
+fn hosts_still_complete_after_a_command_and_a_paste_goes_to_the_line() {
+    let mut ui = Ui::new();
+    ui.rt.state.saved = vec![hosts::validate("bastion", "192.0.2.9", "", "", "").unwrap()];
+    ui.rt.state.connect(None);
+    ui.until("the shell", |a| a.tab().is_some_and(|t| !t.cwd.is_empty()));
+    ui.typed("cd /usr");
+    ui.key(Key::Enter);
+    ui.until("the folder", |a| a.tab().unwrap().cwd == "/usr");
+    ui.typed("ssh bas");
+    assert!(ui.rt.state.tab().unwrap().suggestions.iter().any(|s| s.line == "ssh bastion "));
+    ui.rt.update(|s, tx| crate::app::paste(s.tab_mut().unwrap(), "tion", tx));
+    ui.frame();
+    assert_eq!(ui.line(), "ssh bastion");
+}

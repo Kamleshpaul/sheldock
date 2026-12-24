@@ -31,9 +31,10 @@ impl Host {
             out.push_str(&self.user);
             out.push('@');
         }
-        out.push_str(&self.hostname);
-        if let Some(p) = self.port.filter(|p| *p != 22) {
-            out.push_str(&format!(":{p}"));
+        match self.port.filter(|p| *p != 22) {
+            Some(p) if self.hostname.contains(':') => out.push_str(&format!("[{}]:{p}", self.hostname)),
+            Some(p) => out.push_str(&format!("{}:{p}", self.hostname)),
+            None => out.push_str(&self.hostname),
         }
         out
     }
@@ -61,6 +62,12 @@ impl Host {
         a
     }
 
+    /// Whether that's this host's whole name or address, not just part of it.
+    pub fn is_called(&self, query: &str) -> bool {
+        let q = query.trim();
+        self.name.eq_ignore_ascii_case(q) || self.address().eq_ignore_ascii_case(q)
+    }
+
     pub fn matches(&self, query: &str) -> bool {
         let q = query.trim().to_lowercase();
         q.is_empty()
@@ -77,8 +84,10 @@ pub fn validate(name: &str, address: &str, port: &str, identity: &str, jump: &st
         Some((u, h)) => (u.trim(), h.trim()),
         None => ("", address),
     };
-    // `host:22` is a port, `fe80::1` is an IPv6 address.
+    // `host:22` is a port, `fe80::1` is an IPv6 address, and `[fe80::1]:22` is both.
+    let bracketed = rest.strip_prefix('[').and_then(|r| r.split_once(']')).filter(|(_, p)| p.is_empty() || p.starts_with(':'));
     let (hostname, inline_port) = match rest.rsplit_once(':') {
+        _ if bracketed.is_some() => bracketed.map(|(h, p)| (h, p.trim_start_matches(':'))).unwrap_or_default(),
         Some((h, p)) if !h.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, p),
         _ => (rest, ""),
     };
@@ -342,6 +351,9 @@ mod tests {
         assert_eq!(h.name, "203.0.113.7");
         assert_eq!(h.ssh_args(), ["-l", "deploy", "-p", "2222", "-J", "bastion", "--", "203.0.113.7"]);
         assert_eq!(validate("", "fe80::1", "", "", "").unwrap().hostname, "fe80::1");
+        let six = validate("", "me@[fe80::1]:2222", "", "", "").unwrap();
+        assert_eq!((six.hostname.as_str(), six.port, six.address().as_str()), ("fe80::1", Some(2222), "me@[fe80::1]:2222"));
+        assert_eq!(validate("", "[::1]", "", "", "").unwrap().hostname, "::1");
         assert_eq!(validate("", "", "", "", "").unwrap_err().0, "address");
         assert_eq!(validate("", "-oProxyCommand=evil", "", "", "").unwrap_err().0, "address");
         assert_eq!(validate("", "h", "99999", "", "").unwrap_err().0, "port");

@@ -52,10 +52,10 @@ fn menu(theme: Theme) -> Vec<MenuItem<App>> {
     let mut out = vec![
         // With no menu named, it goes in the app's own.
         key(MenuItem::new("Quit Sheldock", |_: &mut App, tx: &mut Tx| tx.quit()), keys::shortcut('q')),
-        item("New Local Shell", "Shell", keys::shortcut('t'), |s, _| s.connect(None)),
-        item("Add Host…", "Shell", keys::shortcut('n'), |s, tx| s.open_form(None, tx)),
+        item("New Local Shell", "Shell", keys::shortcut('t'), |s, _| if s.form.is_none() { s.connect(None) }),
+        item("Add Host…", "Shell", keys::shortcut('n'), |s, tx| if s.form.is_none() { s.open_form(None, tx) }),
         item("Go To…", "Shell", keys::shortcut('p'), |s, tx| if s.form.is_none() { s.switch(false, tx) }),
-        item("Close Session", "Shell", keys::shortcut('w'), |s, tx| if s.tabs.is_empty() { tx.close_window() } else { s.close_tab(s.active) }),
+        item("Close Session", "Shell", keys::shortcut('w'), |s, tx| s.close_front(tx)),
         item("Clear Screen", "View", keys::shortcut('k'), |s, _| s.clear_screen()),
         item("Bigger Text", "View", keys::shortcut('='), |s, _| s.zoom(1.0)),
         item("Smaller Text", "View", keys::shortcut('-'), |s, _| s.zoom(-1.0)),
