@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sheldock: SSH client for Mac and Windows</title>
+<meta name="description" content="Keep your SSH hosts and terminals in one native window, with completion as you type. Free and open source, for Mac and Windows.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Sheldock: SSH client for Mac and Windows">
+<meta property="og:description" content="SSH hosts and terminals in one native window, with completion as you type.">
+<meta property="og:url" content="https://kamleshpaul.github.io/sheldock/">
+<meta property="og:image" content="https://kamleshpaul.github.io/sheldock/dark.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://kamleshpaul.github.io/sheldock/">
+<link rel="icon" href="icon.png" type="image/png">
+<meta name="theme-color" content="#f0a955">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--amber:#f0a955;--on-amber:#1d1306;
+ --bg:light-dark(#fcfbf9,#151517);--ink:light-dark(#2a2823,#e6e4df);--muted:light-dark(#57544c,#a3a19b);--line:light-dark(#dad6ce,#2e2e33);--accent:light-dark(#a14f00,#f0a955);--raised:light-dark(#f0eeea,#1f1f23);
+ --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,"Cascadia Mono",Consolas,"Liberation Mono",monospace;
+ --sans:"Hanken Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);overflow-x:clip}
+.band{padding:clamp(56px,8vw,112px) max(5vw,16px,env(safe-area-inset-right,0px)) clamp(56px,8vw,112px) max(5vw,16px,env(safe-area-inset-left,0px))}
+.in{max-width:1200px;margin-inline:auto}
+h1,h2{font-weight:800;line-height:1.05;letter-spacing:-.025em;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,5.2vw,64px)}
+h2{font-size:clamp(30px,3.8vw,46px);max-width:20ch}
+h3{font-size:20px;line-height:1.25;font-weight:600;margin:0}
+p{margin:0;max-width:64ch;text-wrap:pretty}
+.sub{margin-top:14px;font-size:19px;color:var(--muted)}
+a{color:inherit;text-underline-offset:3px}
+code,kbd,pre{font-family:var(--mono)}
+code{font-size:.88em;overflow-wrap:anywhere}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:6px}
+.amber :focus-visible{outline-color:var(--on-amber)}
+.skip{position:absolute;left:-999px}.skip:focus{left:16px;top:12px;background:#fff;color:#000;padding:10px 14px;z-index:9}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 22px;border-radius:10px;font-weight:600;text-decoration:none;background:var(--on-amber);color:#fff;transition:background .15s,transform .1s}
+.btn:hover{background:#3b2a12}.btn:active{transform:translateY(1px)}
+.btn.two{background:none;color:var(--on-amber);box-shadow:inset 0 0 0 2px var(--on-amber)}.btn.two:hover{background:#1d13061f}
+
+/* Amber opening, with the app standing on it */
+.amber{background:var(--amber);color:var(--on-amber)}
+header{display:flex;align-items:center;gap:6px 26px;padding:14px max(5vw,16px);max-width:calc(1200px + 10vw);margin-inline:auto}
+header a{text-decoration:none;font-weight:600;font-size:16px;display:inline-flex;align-items:center;min-height:44px}
+header a:hover{text-decoration:underline}
+header .logo{font-weight:800;font-size:20px;gap:10px;margin-right:auto}header .logo:hover{text-decoration:none}
+.hero{padding:clamp(20px,3vw,40px) max(5vw,16px) clamp(40px,5vw,72px)}
+.say{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:20px 48px;align-items:end;margin-bottom:clamp(24px,3vw,40px)}
+.say p{font-size:19px}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.tries{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:18px;font-size:16px}
+.tries p{flex-basis:100%;max-width:none}
+.tries button{font:14px var(--mono);min-height:44px;padding:0 14px;border-radius:8px;border:0;background:#1d130618;color:var(--on-amber);cursor:pointer}
+.tries button:hover{background:#1d130630}
+
+/* The app: colours straight from src/theme.rs */
+.app{--side:#1b1b1e;--term:#151517;--up:#232327;--field:#101012;--hover:#29292e;--active:#313137;--ln:#2e2e33;--tx:#e6e4df;--mu:#a3a19b;--fa:#8f8d87;--ac:#f0a955;--ok:#7fc48a;--bad:#f0857c;--blue:#7aa5e0;--yel:#e0b05c;
+ color-scheme:dark;position:relative;display:grid;grid-template-columns:236px minmax(0,1fr);height:clamp(480px,calc(100svh - 384px),640px);background:var(--term);color:var(--tx);border-radius:12px;overflow:hidden;box-shadow:0 2px 0 #0003,0 28px 60px -18px #3a1d00a6;font:13px/18px system-ui,-apple-system,"Segoe UI",sans-serif;text-align:left}
+.app.light{--side:#f0eeea;--term:#fcfbf9;--up:#f7f5f2;--field:#fff;--hover:#e6e3dd;--active:#dcd8d0;--ln:#dad6ce;--tx:#2a2823;--mu:#57544c;--fa:#6b675e;--ac:#a14f00;--ok:#2b7a3d;--bad:#b3342b;--blue:#2560ad;--yel:#8a5a00;color-scheme:light}
+.app button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.app :focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
+.app svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.side{background:var(--side);border-right:1px solid var(--ln);display:flex;flex-direction:column;padding:0 8px 8px}
+.top{height:44px;display:flex;align-items:center;gap:8px;padding-left:6px}
+.top i{width:12px;height:12px;border-radius:50%;background:var(--active)}
+.top button{margin-left:auto;width:32px;height:32px;display:grid;place-items:center;border-radius:6px;color:var(--mu)}.top button:hover{background:var(--active)}
+.sec{color:var(--fa);font-size:11.5px;padding:10px 8px 6px}
+.host{display:flex;gap:9px;align-items:center;width:100%;min-height:44px;padding:0 8px!important;border-radius:7px}
+.host:hover{background:var(--hover)}.host svg{color:var(--fa)}.host.on svg{color:var(--ok)}
+.host b{display:block;font-weight:500;white-space:nowrap}.host span{min-width:0}.host small{display:block;font-size:11.5px;line-height:16px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shell{margin-top:auto}
+.main{position:relative;display:flex;flex-direction:column;min-height:0}
+.tabs{height:44px;display:flex;align-items:center;gap:4px;padding:0 8px;border-bottom:1px solid var(--ln);flex:none}
+.tabrow{display:flex;gap:4px;flex:1;overflow-x:auto;scrollbar-width:none}
+.tab{display:flex;align-items:center;border-radius:7px;color:var(--mu);flex:none}.tab.on{background:var(--active);color:var(--tx)}.tab:not(.on):hover{background:var(--hover)}
+.tab>button:first-child{display:flex;gap:8px;align-items:center;height:30px;padding-left:10px;white-space:nowrap}.tab>button:first-child svg{color:var(--ok)}.tab.wait>button:first-child svg{color:var(--ac)}
+.tab>button+button{width:28px;height:30px;display:grid;place-items:center;color:var(--mu)}
+.goto{color:var(--mu)!important;height:30px;padding:0 10px!important;border-radius:7px;white-space:nowrap;flex:none}.goto:hover{background:var(--hover)}
+.term{flex:1;overflow:auto;padding:12px;font:13px/18px var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;cursor:text}
+.term .g{color:var(--ok)}.term .b{color:var(--blue)}.term .y{color:var(--yel)}.term .r{color:var(--bad)}.term .f{color:var(--fa)}
+.pw{font:13px/18px var(--mono);background:none;border:0;outline:0!important;color:transparent;caret-color:var(--ac);width:8ch;padding:0}
+.foot{background:var(--up);border-top:1px solid var(--ln);padding:8px 14px 12px;position:relative;flex:none}
+.foot .at{font-size:11.5px;line-height:18px;color:var(--mu);min-height:18px}
+.ln{display:flex;gap:8px;font:13px/20px var(--mono);margin-top:5px}.ln>b{color:var(--ac);font-weight:400}
+.fld{position:relative;flex:1;height:20px;overflow:hidden}
+.fld input,.fld div{position:absolute;inset:0;width:100%;font:inherit;padding:0;border:0;background:none;white-space:pre;letter-spacing:0}
+.fld input{color:var(--tx);caret-color:var(--ac);outline:0!important}.fld input::placeholder{color:var(--fa)}
+.fld div{color:var(--fa);pointer-events:none}.fld div i{visibility:hidden;font-style:normal}
+.list,.go{position:absolute;background:var(--up);border:1px solid var(--active);box-shadow:0 8px 28px #0007}
+.light .list,.light .go{box-shadow:0 8px 28px #0003}
+.list{left:14px;bottom:calc(100% - 2px);width:min(480px,calc(100% - 28px));padding:5px;border-radius:10px}
+.opts{max-height:196px;overflow:auto}
+.opt{display:flex;gap:8px;align-items:center;min-height:28px;padding:0 8px;border-radius:6px;cursor:pointer}
+.opt:hover{background:var(--hover)}.opt.on{background:var(--active)}
+.opt b{font:12.5px var(--mono);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.opt small{font-size:11.5px;color:var(--fa);white-space:nowrap}
+.opt svg{color:var(--mu)}.opt[data-k=Command] svg,.opt[data-k=Sub] svg{color:var(--ac)}.opt[data-k=Folder] svg{color:var(--blue)}.opt[data-k=Value] svg{color:var(--ok)}
+.hint{display:flex;flex-wrap:wrap;gap:0 14px;padding:4px 8px;font-size:11.5px;color:var(--fa)}.hint b{font-weight:400;color:var(--mu)}
+.scrim{position:absolute;inset:0;background:#0005;z-index:2}
+.go{left:50%;top:64px;translate:-50% 0;width:min(520px,calc(100% - 24px));padding:6px;border-radius:12px}
+.go input{width:100%;height:36px;padding:0 10px;border:0;background:none;color:var(--tx);font:inherit;outline:0!important;border-bottom:1px solid var(--ln);margin-bottom:6px}
+.go .opts{max-height:264px}.go .opt{min-height:40px;gap:10px}.go .opt b{font:500 13px system-ui,sans-serif;flex:none}.go .opt em{flex:1;font-style:normal;font-size:11.5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[hidden]{display:none!important}
+
+/* What completion knows */
+.knows{list-style:none;margin:clamp(32px,5vw,64px) 0 0;padding:0;border-top:1px solid var(--line)}
+.knows li{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:6px 48px;align-items:baseline;padding:22px 0;border-bottom:1px solid var(--line)}
+.knows li>code{font-size:clamp(17px,2.1vw,26px);line-height:1.35}
+.knows li>code i{font-style:normal;color:light-dark(#8a8578,#7d7b75)}
+.knows p{color:var(--muted)}.knows b{color:var(--ink);font-weight:600}
+
+/* One connection */
+.dark{background:#1b1b1e;color:#e6e4df;--muted:#b3b1aa;--accent:#f0a955;--line:#3a3a40}
+.wire{margin-top:clamp(32px,5vw,60px);display:grid;grid-template-columns:minmax(0,3fr) minmax(0,5fr) minmax(0,3fr);align-items:stretch}
+.box{background:#29292e;border-radius:12px;padding:22px}
+.box p{color:var(--muted);margin-top:8px;font-size:16px}
+.pipe{display:flex;flex-direction:column;justify-content:center;gap:12px;background:linear-gradient(var(--amber),var(--amber)) center/100% 88px no-repeat;color:var(--on-amber);text-align:center;font-weight:600;min-height:150px;padding:0 12px;line-height:1.3}
+.pipe small{font-weight:500;font-size:15px}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px 48px;margin-top:clamp(36px,5vw,64px)}
+.facts p{color:var(--muted);margin-top:6px;font-size:16px}
+
+/* Keys */
+table{width:100%;border-collapse:collapse;margin-top:clamp(28px,4vw,48px)}
+th{font-weight:600;text-align:left;padding:10px 16px 10px 0;color:var(--muted);font-size:15px}
+td{padding:13px 16px 13px 0;border-top:1px solid var(--line);vertical-align:baseline}
+td:nth-child(n+2){white-space:nowrap;width:24%}
+kbd{font-size:15px;background:var(--raised);border-radius:6px;padding:4px 8px}
+
+/* Download */
+.get{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 64px;margin-top:clamp(28px,4vw,44px)}
+.get h3{font-size:26px;font-weight:800;letter-spacing:-.015em}
+.get p,.get ol{margin:12px 0 0}.get ol{padding-left:22px}.get li{margin-top:6px}
+.get .btn{margin-top:20px}
+.build{margin-top:clamp(40px,5vw,64px);display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:20px 48px;align-items:start}
+.build p{margin-top:8px}
+.code{position:relative;background:#1d1306;color:#f7ead7;border-radius:12px}
+.code pre{margin:0;padding:20px 88px 20px 20px;overflow-x:auto;font-size:15px;line-height:1.7}
+.code button{position:absolute;right:10px;top:10px;min-height:44px;padding:0 14px;border:0;border-radius:8px;background:#ffffff1f;color:inherit;font:600 14px var(--sans);cursor:pointer}.code button:hover{background:#ffffff33}
+.code :focus-visible{outline-color:#fff}
+footer{padding:28px max(5vw,16px) 36px;font-size:16px}
+footer .in{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:center}
+footer p{margin-right:auto}footer a{display:inline-flex;align-items:center;min-height:44px}
+
+@media(max-width:900px){.say{grid-template-columns:minmax(0,1fr)}.facts{grid-template-columns:minmax(0,1fr)}.build{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){
+ .app{grid-template-columns:minmax(0,1fr);height:540px}.side{display:none}
+ .ln{font-size:16px;line-height:24px}.fld{height:24px}.go input{font-size:16px}.pw{font-size:16px}.opt{min-height:40px}.goto{height:40px;color:var(--ac)!important}
+ .knows li,.get{grid-template-columns:minmax(0,1fr)}
+ .wire{grid-template-columns:minmax(0,1fr)}.pipe{background:linear-gradient(90deg,#0000 24px,var(--amber) 24px calc(100% - 24px),#0000 0);padding:18px 40px;min-height:0}
+ header .opt-link{display:none}.code pre{padding:62px 20px 20px}
+ td,th{padding-right:10px}td{font-size:15px}td:nth-child(n+2){width:auto}kbd{font-size:13px;padding:3px 5px;background:none}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#completes">Skip to content</a>
+
+<div class="amber">
+ <header>
+  <a class="logo" href="#top"><img src="icon.png" width="34" height="34" alt="">Sheldock</a>
+  <a class="opt-link" href="#completes">Completion</a>
+  <a class="opt-link" href="#keys">Keys</a>
+  <a href="https://github.com/Kamleshpaul/sheldock">GitHub</a>
+ </header>
+ <section class="hero" id="top" aria-labelledby="h1">
+  <div class="in">
+   <div class="say">
+    <h1 id="h1">SSH client for Mac and Windows, with completion as you type</h1>
+    <div>
+     <p>Sheldock keeps your hosts and terminals in one native window. It’s free, open source and uses the <code>ssh</code> you already have.</p>
+     <div class="acts"><a class="btn" data-os="mac" href="https://github.com/Kamleshpaul/sheldock/releases/latest">Download for Mac</a><a class="btn two" data-os="windows" href="https://github.com/Kamleshpaul/sheldock/releases/latest">Download for Windows</a></div>
+    </div>
+   </div>
+
+   <div class="app" id="app" role="group" aria-label="Sheldock demo">
+    <div class="side">
+     <div class="top"><i></i><i></i><i></i><button id="theme" aria-label="Switch between light and dark"></button></div>
+     <div id="hosts"></div>
+     <button class="host shell" data-open="local"></button>
+    </div>
+    <div class="main">
+     <div class="tabs"><div class="tabrow" id="tabs"></div><button class="goto" id="goto">Go to…</button></div>
+     <div class="term" id="term" tabindex="0" role="log" aria-label="Terminal"></div>
+     <div class="foot">
+      <div class="list" id="list" hidden><div class="opts" id="opts" role="listbox" aria-label="Suggestions"></div><div class="hint"><span><b>Tab</b> complete</span><span><b>↑↓</b> choose</span><span><b>→</b> take grey text</span><span><b>esc</b> hide</span></div></div>
+      <div class="at" id="at"></div>
+      <div class="ln" id="ln"><b aria-hidden="true">❯</b><div class="fld"><div id="ghost" aria-hidden="true"></div><input id="line" role="combobox" aria-label="Command" aria-expanded="false" aria-controls="opts" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Run a command"></div></div>
+     </div>
+    </div>
+    <div class="scrim" id="scrim" hidden><div class="go" role="dialog" aria-label="Go to"><input id="find" aria-label="Go to a session or host" placeholder="Go to a session or host" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="opts" id="places" role="listbox" aria-label="Sessions and hosts"></div></div></div>
+   </div>
+   <div class="tries"><p>Type in the window, or try one of these. The demo runs in this page and connects to nothing.</p><span id="tries" style="display:contents"></span></div>
+   <noscript><p>The demo needs JavaScript. <a href="dark.png">See a screenshot</a>.</p></noscript>
+  </div>
+ </section>
+</div>
+
+<main>
+ <section class="band" id="completes" aria-labelledby="h-c"><div class="in">
+  <h2 id="h-c">Completion from the machine you’re on</h2>
+  <p class="sub">On a remote host, suggestions come from that host, over the session you already opened. Nothing is installed on it. The Windows preview does this for local shells only so far.</p>
+  <ul class="knows">
+   <li><code>git checkout fea<i>t/billing</i></code><p><b>Git branches</b> of the repository you’re in, newest first.</p></li>
+   <li><code>docker logs we<i>b-1</i></code><p><b>Containers and images</b>, each with its status or size beside it.</p></li>
+   <li><code>cat deploy/ngi<i>nx.conf</i></code><p><b>Files and folders</b> from where the shell is, after every <code>cd</code>.</p></li>
+   <li><code>sudo systemctl restart po<i>stgresql.service</i></code><p><b>Services</b>, and the commands on the host’s <code>PATH</code>.</p></li>
+   <li><code>tail -f /var/log/<i>nginx/access.log</i></code><p><b>History</b> of the host’s shell, with the latest match in grey.</p></li>
+  </ul>
+ </div></section>
+
+ <section class="band dark" id="ssh" aria-labelledby="h-s"><div class="in">
+  <h2 id="h-s">Plain ssh underneath</h2>
+  <p class="sub">Your keys, agent, <code>known_hosts</code> and <code>~/.ssh/config</code> all apply, because it runs your computer’s own <code>ssh</code>.</p>
+  <div class="wire">
+   <div class="box"><h3>Your Mac</h3><p>One window with a tab for each host, and an item in the menu bar.</p></div>
+   <div class="pipe">One ssh connection<small>Your terminal and the questions completion asks</small></div>
+   <div class="box"><h3>Your server</h3><p>Answers with folders, branches and containers. Kept in memory only.</p></div>
+  </div>
+  <div class="facts">
+   <div><h3>Passwords aren’t saved</h3><p>You answer the prompt in the terminal, and it goes to <code>ssh</code>. It stays out of history too.</p></div>
+   <div><h3>No telemetry</h3><p>Sheldock talks to your hosts and nothing else. There’s no account and no update check.</p></div>
+   <div><h3>Your config is only read</h3><p>Hosts in <code>~/.ssh/config</code> are listed beside the ones you add, and the file is never written.</p></div>
+  </div>
+ </div></section>
+
+ <section class="band" id="keys" aria-labelledby="h-k"><div class="in">
+  <h2 id="h-k">Keys for every session</h2>
+  <p class="sub">On Windows the app’s own shortcuts add Shift, so Ctrl+C and the rest still reach the shell.</p>
+  <table>
+   <thead><tr><th scope="col">What it does</th><th scope="col">Mac</th><th scope="col">Windows</th></tr></thead>
+   <tbody>
+    <tr><td>Go to a session or host by name</td><td><kbd>⌘P</kbd></td><td><kbd>Ctrl+Shift+P</kbd></td></tr>
+    <tr><td>Go back to the session before</td><td><kbd>⌃Tab, Return</kbd></td><td><kbd>Ctrl+Tab, Enter</kbd></td></tr>
+    <tr><td>Complete the word</td><td><kbd>Tab</kbd></td><td><kbd>Tab</kbd></td></tr>
+    <tr><td>Take the grey text</td><td><kbd>→</kbd></td><td><kbd>→</kbd></td></tr>
+    <tr><td>Open a local shell</td><td><kbd>⌘T</kbd></td><td><kbd>Ctrl+Shift+T</kbd></td></tr>
+    <tr><td>Add a host</td><td><kbd>⌘N</kbd></td><td><kbd>Ctrl+Shift+N</kbd></td></tr>
+    <tr><td>Interrupt what’s running</td><td><kbd>⌃C</kbd></td><td><kbd>Ctrl+C</kbd></td></tr>
+   </tbody>
+  </table>
+ </div></section>
+</main>
+
+<div class="amber">
+ <section class="band" id="download" aria-labelledby="h-d"><div class="in">
+  <h2 id="h-d">Download Sheldock</h2>
+  <div class="get">
+   <div><h3>Mac</h3><p>Apple silicon, macOS 13 or later.</p>
+    <ol><li>Unzip it and drag Sheldock into Applications.</li><li>Open it once. macOS stops it, because the app isn’t notarized by Apple.</li><li>In System Settings, under Privacy &amp; Security, choose <b>Open Anyway</b>.</li></ol>
+    <a class="btn" data-os="mac" href="https://github.com/Kamleshpaul/sheldock/releases/latest">Download for Mac</a></div>
+   <div><h3>Windows preview</h3><p>64-bit Windows 10 (1809) or later, with the OpenSSH Client from Optional features.</p>
+    <ol><li>Unzip it and open Sheldock.exe.</li><li>If SmartScreen warns you, choose <b>More info</b>, then <b>Run anyway</b>. The program isn’t signed.</li><li>On remote hosts, completion knows common commands and that session’s history, not the host’s files.</li></ol>
+    <a class="btn" data-os="windows" href="https://github.com/Kamleshpaul/sheldock/releases/latest">Download for Windows</a></div>
+  </div>
+  <div class="build"><div><h3>Build it on a Mac</h3><p>You need Xcode’s command line tools and Rust 1.99 or later. <a href="https://github.com/Kamleshpaul/sheldock#on-windows">Windows steps</a> are in the README.</p></div>
+   <div class="code"><pre id="src">git clone https://github.com/Kamleshpaul/sheldock.git
+cd sheldock
+scripts/bundle.sh
+open dist/Sheldock.app</pre><button id="copy">Copy</button></div></div>
+ </div></section>
+</div>
+<footer><div class="in"><p>Sheldock is MIT licensed, and built on <a href="https://github.com/anomalyco/rune">Rune</a>.</p><a href="https://github.com/Kamleshpaul/sheldock">Source code</a><a href="https://github.com/Kamleshpaul/sheldock/releases">Release notes</a><a href="https://github.com/Kamleshpaul/sheldock/issues">Report a problem</a></div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const P={server:'<rect x="2.8" y="3" width="10.4" height="4.4" rx="1.3"/><rect x="2.8" y="8.6" width="10.4" height="4.4" rx="1.3"/><path d="M5.3 5.2h.1M5.3 10.8h.1M8 5.2h2.7M8 10.8h2.7"/>',prompt:'<path d="M3.5 4.5 7 8l-3.5 3.5M8.5 11.5h4"/>',clock:'<circle cx="8" cy="8" r="4.7"/><path d="M8 5.5V8l1.8 1.2"/>',folder:'<path d="M2.8 4.6c0-.6.4-1 1-1h2.4l1.4 1.6h4.6c.6 0 1 .4 1 1v5.2c0 .6-.4 1-1 1H3.8c-.6 0-1-.4-1-1z"/>',file:'<path d="M4.3 2.8h4.5l2.9 2.9v7.5H4.3z"/>',value:'<circle cx="8" cy="8" r="2.4"/>',flag:'<path d="M4 8h8"/>',close:'<path d="m4.5 4.5 7 7m0-7-7 7"/>',sun:'<circle cx="8" cy="8" r="2.6"/><path d="M8 2.2v1.2m0 9.2v1.2M2.2 8h1.2m9.2 0h1.2M3.9 3.9l.9.9m6.4 6.4.9.9m0-8.2-.9.9m-6.4 6.4-.9.9"/>',moon:'<path d="M12.9 9.6A5.3 5.3 0 1 1 6.4 3.1a4.3 4.3 0 0 0 6.5 6.5z"/>'};
+const svg=n=>`<svg viewBox="0 0 16 16" aria-hidden="true">${P[n]}</svg>`;
+// Everything typed or named goes in as text, never as markup.
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const icon=n=>{const t=document.createElement('template');t.innerHTML=svg(n);return t.content.firstChild};
+
+const HOSTS={
+ web:{name:'Production web',addr:'deploy@203.0.113.7',group:'Saved',ps:'deploy@web',home:'/home/deploy',
+  fs:{home:{deploy:{app:{src:{'main.ts':'import { serve } from "./server";\nserve(3000);\n','server.ts':'export const serve = (port: number) => { /* … */ };\n'},deploy:{'nginx.conf':'server {\n  listen 80;\n  location / { proxy_pass http://web:3000; }\n}\n','release.sh':'#!/bin/sh\ndocker compose up -d --build\n'},'docker-compose.yml':'services:\n  web:\n    build: .\n  worker:\n    build: .\n  redis:\n    image: redis:7\n','README.md':'# app\nThe web app and its worker.\n','package.json':'{ "name": "app", "scripts": { "dev": "vite" } }\n'},'notes.txt':'Rotate the logs on Friday.\n'}},var:{log:{nginx:{'access.log':'203.0.113.50 "GET / HTTP/1.1" 200\n203.0.113.51 "GET /login HTTP/1.1" 200\n','error.log':''},'syslog':'systemd[1]: Started nginx.\n'}},etc:{hostname:'web\n'}},
+  repo:'/home/deploy/app',branch:'main',branches:['main','feat/billing','feat/search','fix/login-timeout'],
+  boxes:[['web-1','Up 3 days'],['worker-1','Up 3 days'],['redis-1','Up 9 days']],units:['nginx.service','docker.service','cron.service','ssh.service'],
+  hist:['tail -f /var/log/nginx/access.log','git pull','docker compose up -d --build','docker compose ps']},
+ db:{name:'Database',addr:'postgres@203.0.113.12',group:'Saved',ps:'postgres@db',home:'/var/lib/postgresql',password:true,
+  fs:{var:{lib:{postgresql:{backups:{'monday.sql.gz':'(binary)\n','tuesday.sql.gz':'(binary)\n'},'restore.sh':'#!/bin/sh\ngunzip -c "$1" | psql app\n'}},log:{postgresql:{'postgresql.log':'LOG:  database system is ready to accept connections\n'}}},etc:{hostname:'db\n'}},
+  boxes:[],units:['postgresql.service','cron.service','ssh.service'],hist:['df -h','ls backups/','sudo systemctl status postgresql.service']},
+ staging:{name:'staging',addr:'deploy@staging.example.com',group:'~/.ssh/config',ps:'deploy@staging',home:'/home/deploy',
+  fs:{home:{deploy:{app:{src:{'main.ts':'// staging\n'},'docker-compose.yml':'services:\n  web:\n    build: .\n','.env':'STAGE=staging\n'}}},etc:{hostname:'staging\n'}},
+  repo:'/home/deploy/app',branch:'feat/search',branches:['feat/search','main','feat/billing'],boxes:[['web-1','Up 2 hours']],units:['nginx.service','ssh.service'],hist:['git checkout feat/search','docker compose logs web']},
+ local:{name:'Local shell',addr:'',ps:'you@mac',home:'/Users/you',
+  fs:{Users:{you:{Projects:{sheldock:{'Cargo.toml':'[package]\nname = "sheldock"\n','README.md':'# Sheldock\n',src:{'main.rs':'fn main() {}\n'}}},Downloads:{'invoice.pdf':'(binary)\n'},'todo.txt':'Try Sheldock\n'}}},repo:'/Users/you/Projects/sheldock',branch:'main',branches:['main','windows'],boxes:[],units:[],hist:['cd Projects/sheldock','cargo test']}};
+const SUBS={git:{status:'Show what changed',checkout:'Switch branches',branch:'List branches',log:'Show commits',pull:'Fetch and merge',push:'Send commits'},docker:{ps:'List containers',logs:'Show a container’s output',restart:'Restart a container',stop:'Stop a container',compose:'Multi-container apps'},systemctl:{status:'Show a service',restart:'Restart a service',stop:'Stop a service'}};
+const CMDS={cat:'Print files',cd:'Change folder',clear:'Clear the screen',docker:'Containers',echo:'Print text',exit:'End the session',git:'Version control',help:'What this demo can run',ls:'List a folder',pwd:'Print the folder',ssh:'Connect to a host',sudo:'Run as root',systemctl:'Services',tail:'Print the end of a file',uptime:'How long it’s been up',whoami:'Print your name',df:'Disk space'};
+const FLAGS={ls:{'-la':'All, with details'},tail:{'-f':'Keep following'},df:{'-h':'Readable sizes'},'docker compose up':{'-d':'In the background','--build':'Build images first'}};
+
+let tabs=[],now=null,count=0,turn=0;
+const node=(h,path)=>path.split('/').filter(Boolean).reduce((n,p)=>n&&typeof n=='object'&&Object.hasOwn(n,p)?n[p]:undefined,h.fs);
+const join=(t,p)=>{const out=[];const full=p[0]=='~'?t.h.home+p.slice(1):p[0]=='/'?p:t.cwd+'/'+p;for(const x of full.split('/'))if(x=='..')out.pop();else if(x&&x!='.')out.push(x);return '/'+out.join('/')};
+const short=t=>t.cwd==t.h.home?'~':t.cwd.startsWith(t.h.home+'/')?'~'+t.cwd.slice(t.h.home.length):t.cwd;
+const inRepo=t=>t.h.repo&&(t.cwd+'/').startsWith(t.h.repo+'/');
+
+function out(t,...parts){for(const p of parts)t.log.append(typeof p=='string'?p:el('span',p[0],p[1]))}
+const prompt=t=>out(t,['g',t.h.ps],':',['b',short(t)],'$ ');
+
+function open(id){
+ const h=HOSTS[id],t={id:++count,key:id,h,cwd:h.home,log:el('div'),hist:[...h.hist],text:'',up:!h.password,branch:h.branch,used:0,hidden:false,pick:-1,back:null};
+ tabs.push(t);
+ if(h.password){out(t,`${h.addr}'s password: `);const i=el('input','pw');i.type='text';i.autocomplete='off';i.setAttribute('aria-label','Password for the demo, anything works');i.setAttribute('data-1p-ignore','');
+  i.onkeydown=e=>{if(e.key!='Enter')return;i.remove();out(t,'\n');t.up=true;hello(t);draw();$('line').focus()};t.log.append(i)}
+ else hello(t);
+ show(t);return t}
+function hello(t){if(t.key!='local')out(t,['f',`Connected to ${t.h.name}.\n`]);prompt(t)}
+function show(t){if(now)now.text=$('line').value;now=t;if(t){t.used=++turn;$('line').value=t.text}draw()}
+function shut(t){const i=tabs.indexOf(t);tabs.splice(i,1);if(now==t){now=null;show(tabs[Math.min(i,tabs.length-1)]||null)}else draw()}
+
+function run(t,line){
+ out(t,line+'\n');
+ if(line.trim()&&line[0]!=' '&&t.hist.at(-1)!=line)t.hist.push(line);
+ for(const part of line.split(/&&|;/)){if(exec(t,part.split('|')[0].trim())===false||!tabs.includes(t))break}
+ if(tabs.includes(t))prompt(t)}
+function exec(t,cmd){
+ let a=(cmd.match(/"[^"]*"|'[^']*'|\S+/g)||[]).map(x=>x.replace(/^(["'])(.*)\1$/,'$2'));if(a[0]=='sudo')a=a.slice(1);
+ const [c,s]=a,arg=a.slice(1).filter(x=>x[0]!='-'),bad=m=>{out(t,['r',m+'\n']);return false};
+ if(!c)return;
+ if(c=='clear'){t.log.textContent='';return}
+ if(c=='exit'){shut(t);return}
+ if(c=='pwd')return out(t,t.cwd+'\n');
+ if(c=='whoami')return out(t,t.h.ps.split('@')[0]+'\n');
+ if(c=='echo')return out(t,a.slice(1).join(' ')+'\n');
+ if(c=='uptime')return out(t,' 10:41  up 9 days,  2 users,  load average: 0.21, 0.18, 0.12\n');
+ if(c=='df')return out(t,'Filesystem  Size  Used  Avail  Use%  Mounted on\n/dev/vda1    40G   17G    23G   43%  /\n');
+ if(c=='help')return out(t,'This demo can run: '+Object.keys(CMDS).join(', ')+'\n');
+ if(c=='cd'){const p=join(t,arg[0]||'~'),n=node(t.h,p);if(typeof n!='object')return bad(`cd: ${arg[0]}: No such folder`);t.cwd=p;return}
+ if(c=='ls'){const p=join(t,arg[0]||'.'),n=node(t.h,p);if(n==null)return bad(`ls: ${arg[0]}: No such file or folder`);if(typeof n!='object')return out(t,arg[0]+'\n');
+  const all=a.some(x=>/^-\w*a/.test(x));for(const k of Object.keys(n).sort())if(all||k[0]!='.')out(t,typeof n[k]=='object'?['b',k]:k,'  ');out(t,'\n');return}
+ if(c=='cat'||c=='tail'){if(!arg[0])return bad(`${c}: name a file`);const n=node(t.h,join(t,arg.at(-1)));return n==null?bad(`${c}: ${arg.at(-1)}: No such file`):typeof n=='object'?bad(`${c}: ${arg.at(-1)}: Is a folder`):out(t,n)}
+ if(c=='git'){if(!inRepo(t))return bad('fatal: not a git repository');
+  if(s=='checkout'){if(!t.h.branches.includes(a[2]))return bad(`error: no branch named '${a[2]||''}'`);t.branch=a[2];return out(t,`Switched to branch '${a[2]}'\n`)}
+  if(s=='branch'){for(const b of t.h.branches)out(t,b==t.branch?['g',`* ${b}\n`]:`  ${b}\n`);return}
+  if(s=='status')return out(t,`On branch ${t.branch}\nnothing to commit, working tree clean\n`);
+  if(s=='log')return out(t,['y','4be19c2 '],'Retry failed invoices\n',['y','a07d3f1 '],'Add search to the header\n');
+  if(s=='pull'||s=='push')return out(t,s=='pull'?'Already up to date.\n':'Everything up-to-date\n');return bad(`git: '${s||''}' isn't in this demo`)}
+ if(c=='docker'){const box=n=>t.h.boxes.find(b=>b[0]==n);
+  if(s=='ps'||s=='compose'&&a[2]=='ps'){out(t,'NAME'.padEnd(12)+'STATUS\n');for(const[n,u]of t.h.boxes)out(t,n.padEnd(12),['g',u+'\n']);return}
+  if(s=='logs')return box(arg[1])?out(t,['f','10:40:58 '],'GET /invoices 200 12ms\n',['f','10:41:03 '],'GET /search?q=june 200 31ms\n'):bad(`No such container: ${arg[1]||''}`);
+  if(s=='restart'||s=='stop')return box(a[2])?out(t,a[2]+'\n'):bad(`No such container: ${a[2]||''}`);
+  if(s=='compose'&&a[2]=='up'){for(const[n]of t.h.boxes)out(t,' ',['g','✔'],` Container ${n}  Started\n`);return}
+  return bad(`docker: '${s||''}' isn't in this demo`)}
+ if(c=='systemctl'){if(!t.h.units.includes(a[2]))return bad(`Unit ${a[2]||''} could not be found.`);if(s=='status')out(t,['g','● '],a[2]+'\n   Active: ',['g','active (running)'],' since Monday\n');return}
+ if(c=='ssh'){const k=Object.keys(HOSTS).find(k=>k!='local'&&[HOSTS[k].name,HOSTS[k].addr,k].includes(arg[0]));if(!k)return bad(`ssh: ${arg[0]||''}: try staging`);setTimeout(()=>{open(k);aim()},0);return}
+ return bad(`${c}: not in this demo. Try help.`)}
+
+function suggest(t,line){
+ if(!line.trim())return[];
+ const start=line.search(/[^|;&]*$/),seg=line.slice(start),lead=line.slice(0,start)+seg.match(/^\s*/)[0];
+ let w=seg.trimStart().split(/\s+/);const word=w.at(-1),head=line.slice(0,line.length-word.length);
+ if(w[0]=='sudo'&&w.length>1)w=w.slice(1);
+ const res=[],add=(label,about,kind,glyph,ins)=>{if((head+ins).trimEnd()!=line)res.push({label,about,kind,glyph,line:head+ins})};
+ const some=(list,kind)=>{const q=word.toLowerCase();for(const[n,a]of[...list.filter(x=>x[0].toLowerCase().startsWith(q)),...(q.length>1?list.filter(x=>x[0].toLowerCase().indexOf(q)>0):[])])add(n,a,kind,kind=='Value'?'value':'prompt',n+' ')};
+ if(w.length==1&&!/[\/~.]/.test(word)){for(const c in CMDS)if(c.startsWith(word))add(c,CMDS[c],'Command','prompt',c+' ')}
+ else if(word[0]=='-'){const f=FLAGS[w.slice(0,3).join(' ')]||FLAGS[w[0]]||{};for(const x in f)if(x.startsWith(word))add(x,f[x],'Flag','flag',x+' ')}
+ else if(SUBS[w[0]]&&w.length==2)some(Object.entries(SUBS[w[0]]),'Sub');
+ else if(w[0]=='git'){if(w[1]=='checkout'&&inRepo(t))some(t.h.branches.map(b=>[b,'Branch']),'Value')}
+ else if(w[0]=='docker'){if(w[1]=='compose'&&w.length==3)some([['up','Start the services'],['ps','List them'],['logs','Show their output']],'Sub');else if(['logs','restart','stop'].includes(w[1]))some(t.h.boxes,'Value')}
+ else if(w[0]=='systemctl')some(t.h.units.map(u=>[u,'Service']),'Value');
+ else if(w[0]=='ssh')some(Object.keys(HOSTS).filter(k=>k!='local').map(k=>[k=='staging'?k:HOSTS[k].addr,'Host']),'Value');
+ else if(!['echo','help','exit','clear','pwd','whoami'].includes(w[0])){
+  const i=word.lastIndexOf('/')+1,dir=word.slice(0,i),base=word.slice(i).toLowerCase(),n=node(t.h,join(t,dir||'.'));
+  if(n&&typeof n=='object')for(const k of Object.keys(n).sort()){const d=typeof n[k]=='object';if(!k.toLowerCase().startsWith(base)||(k[0]=='.'&&base[0]!='.')||(w[0]=='cd'&&!d))continue;add(d?k+'/':k,d?'Folder':'File',d?'Folder':'File',d?'folder':'file',dir+k+(d?'/':' '))}}
+ const seen=new Set,past=[...t.hist].reverse().filter(h=>h.length>line.length&&h.startsWith(line)&&!seen.has(h)&&seen.add(h)).slice(0,4).map(h=>({label:h,about:'History',kind:'History',glyph:'clock',line:h}));
+ return[...past,...res.filter(r=>!seen.has(r.line.trimEnd()))]}
+
+function option(s,on,pickIt){const o=el('div','opt'+(on?' on':''));o.role='option';o.ariaSelected=on;o.dataset.k=s.kind;o.append(icon(s.glyph),el('b','',s.label));if(s.sub!=null)o.append(el('em','',s.sub));o.append(el('small','',s.about));o.onpointerdown=e=>{e.preventDefault()};o.onclick=pickIt;return o}
+let sugg=[];
+function complete(){
+ const t=now,v=$('line').value;sugg=t&&t.up?suggest(t,v):[];
+ const ghost=sugg.map(s=>s.line).find(l=>l.startsWith(v))?.slice(v.length).trimEnd()||'';
+ $('ghost').replaceChildren(el('i','',v),ghost);$('ghost').dataset.g=ghost;
+ const openList=!!t&&!t.hidden&&sugg.length>0;$('list').hidden=!openList;$('line').ariaExpanded=openList;
+ $('opts').replaceChildren(...sugg.map((s,i)=>option(s,t.pick==i,()=>{take(i);$('line').focus()})));
+ const on=$('opts').children[t?.pick];if(on)$('opts').scrollTop=on.offsetTop-$('opts').offsetTop-84}
+function put(v,hide=false){$('line').value=v;now.pick=-1;now.hidden=hide;complete();const l=$('line');l.setSelectionRange(v.length,v.length);l.scrollLeft=l.scrollWidth}
+const take=i=>{const s=sugg[i];if(s)put(s.line,['History','File'].includes(s.kind))};
+
+function draw(){
+ $('tabs').replaceChildren(...tabs.map(t=>{const d=el('div','tab'+(t==now?' on':'')+(t.up?'':' wait')),b=el('button'),x=el('button');b.append(icon(t.key=='local'?'prompt':'server'),t.h.name);b.onclick=()=>{show(t);aim()};x.append(icon('close'));x.ariaLabel='Close '+t.h.name;x.onclick=()=>{shut(t)};d.append(b,x);return d}));
+ for(const b of document.querySelectorAll('[data-open]'))b.classList.toggle('on',tabs.some(t=>t.key==b.dataset.open&&t.up&&t.key!='local'));
+ const t=now;$('term').replaceChildren(...(t?[t.log]:[el('span','f','No open sessions. Pick a host, or press Go to…')]));
+ $('ln').hidden=!t||!t.up;$('at').textContent=!t?'':t.up?short(t)+(inRepo(t)?`   ${t.branch}`:''):'Type any password above, then Return. In the app it goes to ssh and isn’t saved.';
+ complete();$('term').scrollTop=$('term').scrollHeight}
+const aim=()=>{(now&&!now.up?now.log.querySelector('.pw'):$('line'))?.focus({preventScroll:true})};
+
+$('line').oninput=()=>{now.hidden=false;now.pick=-1;now.back=null;complete()};
+$('line').onkeydown=e=>{
+ const t=now,l=$('line'),isOpen=!$('list').hidden,n=sugg.length,end=l.selectionStart==l.value.length;if(!t||e.isComposing)return;
+ const did=()=>e.preventDefault();
+ if(e.ctrlKey&&!e.metaKey&&e.key=='c'&&l.selectionStart==l.selectionEnd){did();out(t,l.value+'^C\n');prompt(t);put('');draw()}
+ else if(e.ctrlKey&&e.key=='l'){did();t.log.textContent='';prompt(t);draw()}
+ else if(e.key=='Enter'){did();if(isOpen&&t.pick>=0)return take(t.pick);const v=l.value;l.value='';t.text='';t.hidden=false;t.pick=-1;t.back=null;run(t,v);draw()}
+ else if(e.key=='Tab'&&!e.shiftKey&&isOpen){did();take(Math.max(t.pick,0))}
+ else if(e.key=='Escape'&&isOpen){did();t.hidden=true;complete()}
+ else if(e.key=='ArrowRight'&&end&&$('ghost').dataset.g){did();put(l.value+$('ghost').dataset.g,true)}
+ else if(isOpen&&t.back==null&&(e.key=='ArrowDown'||e.key=='ArrowUp'&&t.pick>=0)){did();t.pick=e.key=='ArrowDown'?(t.pick+1)%n:t.pick-1;complete()}
+ else if(e.key=='ArrowUp'||e.key=='ArrowDown'){did();const b=t.back||{i:t.hist.length,q:l.value},d=e.key=='ArrowUp'?-1:1;let i=b.i+d;while(t.hist[i]!=null&&(!t.hist[i].startsWith(b.q)||t.hist[i]==l.value))i+=d;
+  if(t.hist[i]!=null){put(t.hist[i],true);t.back={i,q:b.q}}else if(d>0&&t.back){put(b.q,true);t.back=null}}};
+$('line').addEventListener('scroll',()=>{$('ghost').style.translate=`${-$('line').scrollLeft}px`});
+$('term').onclick=()=>{if(!String(getSelection()))aim()};
+
+// Go to: sessions by last use, then hosts.
+let at=0;
+const places=()=>{const q=$('find').value.trim().toLowerCase(),hit=h=>(h.name+' '+h.addr).toLowerCase().includes(q);
+ return[...[...tabs].sort((a,b)=>b.used-a.used).filter(t=>hit(t.h)).map(t=>({label:t.h.name,sub:t.h.addr||short(t),about:'Open',glyph:t.key=='local'?'prompt':'server',go:()=>show(t)})),
+ ...Object.entries(HOSTS).filter(([k,h])=>k!='local'&&hit(h)).map(([k,h])=>({label:h.name,sub:h.addr,about:'Connect',glyph:'server',go:()=>open(k)})),
+ ...('new local shell'.includes(q)?[{label:'New local shell',sub:'',about:'Start',glyph:'prompt',go:()=>open('local')}]:[])]};
+function list(){const p=places();at=Math.min(at,Math.max(p.length-1,0));$('places').replaceChildren(...(p.length?p.map((x,i)=>option(x,i==at,()=>go(i))):[el('div','sec','Nothing by that name')]));const on=$('places').children[at];if(on)$('places').scrollTop=on.offsetTop-$('places').offsetTop-80}
+function go(i){const p=places()[i];if(!p)return;$('scrim').hidden=true;p.go();aim()}
+function find(){$('scrim').hidden=false;$('find').value='';at=Math.min(tabs.length,1);const p=places();$('places').replaceChildren(...p.map((x,i)=>option(x,i==at,()=>go(i))));$('find').focus({preventScroll:true})}
+const leave=()=>{$('scrim').hidden=true;aim()};
+$('goto').onclick=find;$('find').oninput=()=>{at=0;list()};
+$('scrim').onclick=e=>{if(e.target==$('scrim'))leave()};
+$('find').onkeydown=e=>{const n=places().length,step={ArrowDown:1,ArrowUp:-1,Tab:e.shiftKey?-1:1}[e.key];if(step&&n){e.preventDefault();at=(at+step+n)%n;list()}else if(e.key=='Enter'){e.preventDefault();go(at)}else if(e.key=='Escape'){e.preventDefault();leave()}};
+$('app').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()=='p'){e.preventDefault();if($('scrim').hidden)find()}});
+
+// Sidebar
+let group;for(const[k,h]of Object.entries(HOSTS)){if(k=='local')continue;if(h.group!=group)$('hosts').append(el('div','sec',group=h.group));const b=el('button','host'),s=el('span');b.dataset.open=k;s.append(el('b','',h.name),el('small','',h.addr));b.append(icon('server'),s);$('hosts').append(b)}
+document.querySelector('.shell').append(icon('prompt'),'New local shell');
+for(const b of document.querySelectorAll('[data-open]'))b.onclick=()=>{open(b.dataset.open);aim()};
+const paint=()=>{$('theme').replaceChildren(icon($('app').classList.contains('light')?'moon':'sun'))};
+$('theme').onclick=()=>{$('app').classList.toggle('light');paint()};paint();
+
+// Things to try: each leaves a half-typed line, on the web host and in its app folder.
+const TRY=[['git checkout f','web'],['docker logs ','web'],['cat deploy/','web'],['Log in with a password','db'],['Go to a host','go']];
+for(const[label,what]of TRY){const b=el('button','',label);b.onclick=()=>{$('app').scrollIntoView({block:'nearest'});if(what=='go')return find();$('scrim').hidden=true;if(what=='db'){show(tabs.find(t=>t.key=='db')||open('db'));return aim()}
+ let t=tabs.find(t=>t.key=='web')||open('web');if(t!=now)show(t);if(t.cwd!=t.h.repo){$('line').value='';run(t,'cd ~/app');draw()}put(label);aim()};$('tries').append(b)}
+
+// It opens in the middle of some work.
+{const t=open('web');run(t,'cd app && ls');draw();put('docker ')}
+
+$('copy').onclick=async()=>{const b=$('copy');try{await navigator.clipboard.writeText($('src').textContent);b.textContent='Copied'}catch{getSelection().selectAllChildren($('src'));b.textContent='Selected'}setTimeout(()=>b.textContent='Copy',1600)};
+// Straight to the files of the newest release; without an answer, the links go to its page.
+fetch('https://api.github.com/repos/Kamleshpaul/sheldock/releases/latest').then(r=>r.ok?r.json():null).then(r=>{for(const a of document.querySelectorAll('[data-os]')){const f=r?.assets?.find(x=>x.name.includes(a.dataset.os));if(f?.browser_download_url.startsWith('https://github.com/Kamleshpaul/sheldock/'))a.href=f.browser_download_url}}).catch(()=>{});
+}
+</script>
+</body>
+</html>
