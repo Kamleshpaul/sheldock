@@ -236,6 +236,8 @@ fn powershell_runs_completes_and_is_interrupted() {
     std::thread::sleep(Duration::from_secs(2));
     let from = Instant::now();
     ctrl_c(&mut ui);
+    // Windows can drop what's typed in the instant of a Ctrl+C, so this waits for the prompt.
+    ui.until("the prompt after Ctrl+C", |a| screen(a.tab().unwrap()).trim_end().ends_with("work>"));
     ui.typed("echo ('af'+'ter')");
     ui.key(Key::Enter);
     ui.until("the shell is free again", shows("\nafter"));
