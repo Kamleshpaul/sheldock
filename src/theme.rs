@@ -75,6 +75,11 @@ colors! {
     SELECTION = 0x4a4436, 0xf5dfbd;
 }
 
+/// What hosts' tiles are filled with, in either theme, under white text.
+pub const TILES: [u32; 8] = [0x4f66ad, 0xa3503a, 0x23766f, 0x85549b, 0x80600f, 0x3f7538, 0xa3446c, 0x2b7199];
+/// A git server's: grey, since there's no shell on it.
+pub const GIT_TILE: u32 = 0x66625a;
+
 /// The terminal's background and text as bytes, for programs that ask which they're on.
 pub fn terminal_rgb(light: bool) -> [(u8, u8, u8); 2] {
     if light { [(0xfc, 0xfb, 0xf9), (0x2a, 0x28, 0x23)] } else { [(0x15, 0x15, 0x17), (0xe6, 0xe4, 0xdf)] }
@@ -111,6 +116,13 @@ mod tests {
     fn ratio(a: Color, b: Color) -> f32 {
         let (a, b) = (a.luminance(), b.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn tiles_are_readable() {
+        for t in TILES.into_iter().chain([GIT_TILE]) {
+            assert!(ratio(Color::WHITE, Color::srgb(t)) >= 4.5, "{t:x}: {}", ratio(Color::WHITE, Color::srgb(t)));
+        }
     }
 
     #[test]

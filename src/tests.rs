@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -12,17 +12,36 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use crate::app::{App, Place, Tab};
 use crate::{hosts, keys, theme};
 
+/// Held by tests that read the settings back, or write the ssh config: there's one of each.
+static SETTINGS: Mutex<()> = Mutex::new(());
+
+fn elsewhere(dir: &Path) -> String {
+    format!("Host *\n  UserKnownHostsFile {}/known\n", dir.display())
+}
+
 fn scratch() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sheldock-e2e-{}", std::process::id()));
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("ssh_config"), "").unwrap();
+        // Never the real known_hosts.
+        fs::write(dir.join("ssh_config"), elsewhere(&dir)).unwrap();
         // Before any test starts a thread that reads them.
         unsafe {
             std::env::set_var("SHELDOCK_DATA", dir.join("data"));
             std::env::set_var("SHELDOCK_SSH_CONFIG", dir.join("ssh_config"));
             std::env::set_var("SHELL", "/bin/bash");
+            std::env::set_var("SHELDOCK_KEYCHAIN", dir.join("test.keychain"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            security_framework::os::macos::keychain::CreateOptions::new().password("test").create(dir.join("test.keychain")).unwrap();
+            // `ssh` runs its askpass with nothing but the question, so a script turns that into
+            // running the one test that answers it.
+            let run = format!("#!/bin/sh\nSHELDOCK_ASKED=\"$1\" exec '{}' --exact tests::answers_ssh --nocapture 2>/dev/null | sed -n 's/.*ANSWER://p'\n", std::env::current_exe().unwrap().display());
+            fs::create_dir_all(dir.join("data")).unwrap();
+            fs::write(dir.join("data/askpass"), run).unwrap();
+            fs::set_permissions(dir.join("data/askpass"), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         }
     });
     dir
@@ -75,6 +94,12 @@ impl Ui {
         let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
+        self.frame();
+    }
+    /// Presses a button that opens a menu, and picks from it.
+    fn menu(&mut self, key: &str, item: &str) {
+        self.press(key);
+        self.rt.resolve_popup(Some(item)).unwrap();
         self.frame();
     }
     fn line(&self) -> &str {
@@ -184,12 +209,12 @@ fn hosts_are_added_edited_and_deleted() {
     #[cfg(unix)]
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(hosts::data_dir().join("hosts.json")).unwrap().permissions()) & 0o777, 0o600);
 
-    ui.press(&format!("edit-{}", saved[0].id));
+    ui.menu(&format!("more-{}", saved[0].id), "edit");
     ui.press("form-name");
     ui.typed("-2");
     ui.press("form-save");
     assert_eq!(hosts::load_saved().unwrap()[0].name, "web-2");
-    ui.press(&format!("edit-{}", saved[0].id));
+    ui.menu(&format!("more-{}", saved[0].id), "edit");
     ui.press("form-delete");
     assert_eq!(hosts::load_saved().unwrap().len(), 1, "the first press only asks");
     ui.press("form-delete");
@@ -295,6 +320,7 @@ fn the_switcher_goes_back_and_finds_by_name() {
 #[cfg(unix)]
 #[test]
 fn the_theme_switches_everything_and_is_kept() {
+    let _one = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let mut ui = Ui::new();
     ui.press("welcome-shell");
     ui.until("the shell answers", |a| a.tab().is_some_and(|t| !t.cwd.is_empty()));
@@ -326,6 +352,7 @@ fn the_theme_switches_everything_and_is_kept() {
 #[cfg(unix)]
 #[test]
 fn connects_over_ssh_and_completes_from_the_remote_side() {
+    let _one = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch().join("sshd");
     fs::create_dir_all(dir.join("remote/only-on-remote")).unwrap();
     keygen(&dir.join("host"));
@@ -340,7 +367,7 @@ fn connects_over_ssh_and_completes_from_the_remote_side() {
         assert!(from.elapsed() < Duration::from_secs(5), "sshd didn't start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    fs::write(scratch().join("ssh_config"), format!("Host testbox\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {d}/user\n  IdentitiesOnly yes\n  UserKnownHostsFile {d}/known\n  StrictHostKeyChecking ask\n")).unwrap();
+    fs::write(scratch().join("ssh_config"), format!("Host testbox\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {d}/user\n  IdentitiesOnly yes\n  StrictHostKeyChecking ask\n{}", elsewhere(&scratch()))).unwrap();
 
     let mut ui = Ui::new();
     ui.press("host-config:testbox");
@@ -414,4 +441,111 @@ fn hosts_still_complete_after_a_command_and_a_paste_goes_to_the_line() {
     ui.rt.update(|s, tx| crate::app::paste(s.tab_mut().unwrap(), "tion", tx));
     ui.frame();
     assert_eq!(ui.line(), "ssh bastion");
+}
+
+#[test]
+fn the_side_panel_narrows_to_tiles_and_stays_that_way() {
+    let _one = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ui = Ui::new();
+    let host = |a: &str, n: &str| hosts::Host { id: n.into(), ..hosts::validate(n, a, "", "", "").unwrap() };
+    let mut all: Vec<_> = (0..theme::TILES.len()).map(|i| host("192.0.2.12", &format!("web-{i}"))).collect();
+    all.push(host("git@example.com", "forge"));
+    ui.rt.state.saved = all;
+    ui.frame();
+    let tiles = ui.rt.state.tiles();
+    let mut seen: Vec<_> = tiles.values().collect();
+    seen.sort();
+    seen.dedup();
+    assert_eq!((seen.len(), tiles.contains_key("forge")), (theme::TILES.len(), false), "a colour each, and none for git");
+
+    ui.press("filter");
+    ui.typed("web-3");
+    assert!(ui.rt.find("host-web-3").is_some() && ui.rt.find("host-web-1").is_none());
+    let wide = ui.rt.state.area.0;
+    ui.press("rail");
+    ui.frame();
+    assert!(ui.rt.find("host-web-1").is_some() && ui.rt.find("filter").is_none(), "the search doesn't go on, unseen");
+    assert!(hosts::load_settings().rail);
+
+    // A message in front of the buttons doesn't take their clicks.
+    ui.rt.state.say("Password copied");
+    ui.frame();
+    ui.press("rail-search");
+    assert!(ui.rt.state.switcher.is_some(), "toast {:?}, at {:?}, form {}, rail {}", ui.rt.state.toast, ui.rt.find("rail-search"), ui.rt.state.form.is_some(), ui.rt.state.rail);
+    ui.key(Key::Escape);
+    ui.press("local-shell");
+    ui.until("the shell", |a| a.tab().is_some_and(|t| t.connected));
+    let narrow = ui.rt.state.area.0;
+    ui.chord(Key::Command('b'), |m| (m.cmd, m.ctrl, m.shift) = (true, !keys::MAC, !keys::MAC));
+    ui.frame();
+    assert!(!ui.rt.state.rail && !hosts::load_settings().rail);
+    assert!(narrow > ui.rt.state.area.0 && wide <= narrow, "the terminal has the room");
+    ui.typed("ec");
+    assert_eq!(ui.line(), "ec", "and the keyboard");
+}
+
+/// Not a test by itself: `ssh` runs it, in the tests that log in with a password.
+#[cfg(target_os = "macos")]
+#[test]
+fn answers_ssh() {
+    let (Ok(account), Ok(asked)) = (std::env::var(crate::vault::ACCOUNT), std::env::var("SHELDOCK_ASKED")) else { return };
+    if let Some(a) = crate::vault::answer(&account, &asked) {
+        println!("ANSWER:{a}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_saved_password_is_given_once_and_never_written_down() {
+    use crate::vault;
+    let _one = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch().join("sshd-password");
+    fs::create_dir_all(&dir).unwrap();
+    keygen(&dir.join("host"));
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let d = dir.display();
+    // Not being root it can check nobody's password, so it turns every one down.
+    fs::write(dir.join("sshd_config"), format!("Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nStrictModes no\nUsePAM no\nPubkeyAuthentication no\nKbdInteractiveAuthentication no\nPasswordAuthentication yes\nPidFile none\n")).unwrap();
+    let _sshd = Sshd(Command::new("/usr/sbin/sshd").args(["-D", "-e", "-f"]).arg(dir.join("sshd_config")).stderr(Stdio::null()).spawn().unwrap());
+    let from = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(from.elapsed() < Duration::from_secs(5), "sshd didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut ui = Ui::new();
+    let host = hosts::Host { id: "pw".into(), ..hosts::validate("box", &format!("someone@127.0.0.1:{port}"), "", "", "").unwrap() };
+    ui.rt.state.saved = vec![host.clone()];
+    ui.frame();
+    ui.menu("more-pw", "password");
+    ui.press("form-save");
+    assert_eq!(ui.rt.state.form.as_ref().unwrap().error.as_ref().unwrap().0, "password", "it wants one");
+    ui.press("form-password");
+    ui.typed("hunter2 é");
+    ui.key(Key::Enter);
+    assert!(ui.rt.state.form.is_none() && ui.rt.state.has_password(&host));
+    let account = format!("someone@127.0.0.1:{port}");
+    assert_eq!(vault::get(&account).as_deref(), Ok("hunter2 é"));
+    let settings = fs::read_to_string(hosts::data_dir().join("settings.json")).unwrap();
+    assert!(settings.contains(&account) && !settings.contains("hunter2"), "only whose it is is written down");
+
+    ui.press("host-pw");
+    ui.until("the host key question, in the terminal", |a| a.tab().unwrap().secret);
+    assert!(!ui.rt.state.tab().unwrap().wants_password && ui.rt.find("copy-password").is_none());
+    ui.typed("yes");
+    ui.key(Key::Enter);
+    ui.until("being asked, once the saved one is refused", |a| a.tab().unwrap().wants_password);
+    let seen = screen(ui.rt.state.tab().unwrap());
+    assert!(seen.contains("The saved password wasn't accepted.") && !seen.contains("hunter2"), "{seen}");
+    assert_eq!(seen.matches("'s password:").count(), 1, "{seen}");
+    ui.press("copy-password");
+    assert!(ui.rt.state.toast.as_ref().is_some_and(|t| t.0.starts_with("Password copied")));
+    // Focus is back in the terminal, to paste or type there.
+    ui.typed("typed-one");
+    ui.key(Key::Enter);
+    ui.until("being asked again", |a| screen(a.tab().unwrap()).matches("'s password:").count() == 2);
+    assert!(!screen(ui.rt.state.tab().unwrap()).contains("typed-one"), "what's typed doesn't show");
+    assert!(ui.rt.find("copy-password").is_some());
+
+    ui.menu("more-pw", "forget");
+    assert!(!ui.rt.state.has_password(&host) && vault::get(&account).is_err() && ui.rt.find("copy-password").is_none());
 }

@@ -1,5 +1,6 @@
 //! Hosts: the ones Sheldock saves itself, and the ones it reads (never writes) from `~/.ssh/config`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,22 @@ impl Host {
             None => out.push_str(&self.hostname),
         }
         out
+    }
+
+    /// A git server: it takes pushes and pulls, and has no shell to open.
+    pub fn is_git(&self) -> bool {
+        self.user == "git"
+    }
+
+    /// Two characters to know it by: its first and last words' initials, or how its one word starts.
+    pub fn initials(&self) -> String {
+        let words: Vec<&str> = self.name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let two: String = match words[..] {
+            [] => "?".into(),
+            [one] => one.chars().take(2).collect(),
+            [first, .., last] => first.chars().take(1).chain(last.chars().take(1)).collect(),
+        };
+        two.to_lowercase()
     }
 
     /// The arguments that name this host to `ssh`, destination last.
@@ -190,6 +207,10 @@ pub fn save(hosts: &[Host]) -> Result<(), String> {
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
+    /// The side panel is narrowed to tiles.
+    pub rail: bool,
+    /// Which hosts have a password in the Keychain, by id, and the `user@host:port` it's for.
+    pub passwords: BTreeMap<String, String>,
 }
 
 /// Missing or damaged settings are the defaults: there's nothing in them to lose.
@@ -199,7 +220,7 @@ pub fn load_settings() -> Settings {
 
 pub fn save_settings(s: &Settings) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-    write_private(&data_dir().join("settings.json"), &json).map_err(|e| format!("Couldn't save the theme: {e}"))
+    write_private(&data_dir().join("settings.json"), &json).map_err(|e| format!("Couldn't save settings: {e}"))
 }
 
 pub fn config_path() -> PathBuf {
@@ -343,6 +364,12 @@ mod tests {
         assert_eq!(out[1].ssh_args(), ["--", "web"]);
         assert_eq!((out[3].jump.as_str(), out[3].user.as_str()), ("web", ""));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn initials_tell_hosts_apart() {
+        let of = |n: &str| Host { name: n.into(), ..Host::default() }.initials();
+        assert_eq!(["view", "web-1", "web-2", "github.com", "github.com-work", "Ünal", "x", "--"].map(of), ["vi", "w1", "w2", "gc", "gw", "ün", "x", "?"]);
     }
 
     #[test]

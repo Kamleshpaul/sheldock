@@ -5,7 +5,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/light.png">
-    <img src="docs/dark.png" width="860" alt="Sheldock with a list of hosts on the left, a terminal, and suggestions for a half-typed docker command">
+    <img src="docs/dark.png" width="860" alt="Sheldock with coloured tiles for each host on the left, a terminal, and suggestions for a half-typed docker command">
   </picture>
 </p>
 
@@ -16,8 +16,9 @@
 - **Go anywhere by name.** ⌃Tab lists your sessions and hosts: type to search, Return to go.
 - **Tabs.** Several hosts and local shells at once, with a notice and a Reconnect button when one drops.
 - **Menu bar item** (the tray, on Windows). Jump to a session or connect to a host from anywhere. Closing the window keeps sessions running.
+- **Saved passwords** (Mac only). Kept in the Keychain, never in a file. They log you in, and can be copied unseen for `sudo`.
 - **Light and dark themes.** Follows the system, or pick one.
-- **Plain `ssh` underneath.** Your keys, agent, `known_hosts` and config all apply. Passwords are never seen or stored.
+- **Plain `ssh` underneath.** Your keys, agent, `known_hosts` and config all apply. A password is only kept if you save it.
 
 ## Install
 
@@ -60,6 +61,7 @@ Windows support is new, and has one limit: Windows' OpenSSH can't share a connec
 | ⌃C ⌃D ⌃Z ⌃L | Sent to the shell |
 | ⌘T ⌘N | Local shell, add host |
 | ⌘W, ⌘1–9, ⇧⌘[ ] | Close and switch sessions |
+| ⌘B | Collapse or expand the side panel |
 | ⌘K, ⌘+ ⌘− ⌘0 | Clear, text size |
 
 On Windows, ⌘ with a letter is Ctrl+Shift with it, so Ctrl+C and the rest still reach the shell. Ctrl+C copies when something is selected.

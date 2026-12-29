@@ -11,6 +11,7 @@ mod session;
 mod specs;
 mod theme;
 mod ui;
+mod vault;
 
 use rune::{AppSpec, Chrome, MenuItem, Shortcut, Tray, TrayEvent, TrayIcon, TraySpec, Tx};
 
@@ -60,6 +61,7 @@ fn menu(theme: Theme) -> Vec<MenuItem<App>> {
         item("Bigger Text", "View", keys::shortcut('='), |s, _| s.zoom(1.0)),
         item("Smaller Text", "View", keys::shortcut('-'), |s, _| s.zoom(-1.0)),
         item("Actual Size", "View", keys::shortcut('0'), |s, _| s.zoom(0.0)),
+        item("Toggle Side Panel", "View", keys::shortcut('b'), |s, _| if s.form.is_none() { s.toggle_rail() }),
         MenuItem::separator().menu("View"),
     ];
     out.extend(Theme::ALL.map(|t| {
@@ -93,6 +95,15 @@ fn tray_icon() -> TrayIcon {
 }
 
 fn main() {
+    // Run by `ssh`, to be asked for a password.
+    #[cfg(target_os = "macos")]
+    if let Ok(account) = std::env::var(vault::ACCOUNT) {
+        match vault::answer(&account, &std::env::args().nth(1).unwrap_or_default()) {
+            Some(a) => println!("{a}"),
+            None => std::process::exit(1),
+        }
+        return;
+    }
     let a = build();
     if !rune::is_headless() {
         // A Mac app gets its icon from its bundle.

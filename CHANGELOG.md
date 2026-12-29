@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
+- New side panel: each host has a coloured tile, with a green dot while you're connected
+- The side panel collapses to just the tiles, from its button or with ⌘B, and stays that way
+- Saved hosts and those from `~/.ssh/config` are one list, with git servers below
+- Save a host's password, on a Mac: it's kept in the Keychain, and logs you in by itself
+- Copy a saved password without seeing it, from ··· or when `sudo` asks. It leaves the clipboard after 45 seconds
+- ··· or a right-click on a host: go to its session, open another, copy its address, edit
 - Fixed: on Debian and Ubuntu hosts, commands in the last folder on `PATH` weren't completed
 - Fixed: host names stopped completing after `ssh` once a command had run
 - Fixed: ⌘W with a dialog open closed the session behind it

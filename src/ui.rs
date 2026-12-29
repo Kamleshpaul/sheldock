@@ -1,5 +1,7 @@
 //! Drawing.
 
+use std::collections::HashMap;
+
 use rune::{Align, Color, Cursor, Cx, El, Icon, KeyEvent, Shadow, Side, TextEdit, Tx, col, el, grid, icon, row, spacer, text, text_input};
 
 use crate::app::{self, App, Form, PAD, Place, Switcher, Tab};
@@ -7,6 +9,7 @@ use crate::complete::Kind;
 use crate::hosts::Host;
 use crate::keys;
 use crate::theme::{self as c, SMALL, TITLE, Theme, UI, UI_MED};
+use crate::vault;
 
 macro_rules! icons {
     ($($name:ident = $body:literal;)*) => { $( static $name: Icon = Icon { name: stringify!($name), view: 16.0, body: $body }; )* };
@@ -16,8 +19,9 @@ icons! {
     CLOSE = r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
     SEARCH = r#"<circle cx="7" cy="7" r="3.75" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M10 10L12.75 12.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
     PROMPT = r#"<path d="M3.5 4.5L7 8L3.5 11.5M8.5 11.5H12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
-    EDIT = r#"<path d="M3.5 12.5L4.2 9.8L10.6 3.4L12.6 5.4L6.2 11.8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#;
     COPY = r#"<rect x="5.5" y="5.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M10.5 3.5H5C4.2 3.5 3.5 4.2 3.5 5V10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
+    MORE = r#"<path d="M4 8H4.01M8 8H8.01M12 8H12.01" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#;
+    PANEL = r#"<rect x="2.5" y="3.2" width="11" height="9.6" rx="1.8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.4 3.4V12.6" stroke="currentColor" stroke-width="1.2"/>"#;
     LOCK = r#"<rect x="4" y="7" width="8" height="6" rx="1.3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5.8 7V5.4C5.8 4.1 6.8 3.2 8 3.2S10.2 4.1 10.2 5.4V7" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
     CLOCK = r#"<circle cx="8" cy="8" r="4.7" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 5.5V8L9.8 9.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     FOLDER = r#"<path d="M2.8 4.6C2.8 4 3.2 3.6 3.8 3.6H6.2L7.6 5.2H12.2C12.8 5.2 13.2 5.6 13.2 6.2V11.4C13.2 12 12.8 12.4 12.2 12.4H3.8C3.2 12.4 2.8 12 2.8 11.4Z" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
@@ -77,7 +81,20 @@ fn shadow() -> Shadow {
 
 // ── Sidebar ─────────────────────────────────────────────────────────────────────────────────
 
+/// The window's own buttons sit over the rail, so it's as wide as they need.
+const RAIL: f32 = 76.0;
+
 fn sidebar(s: &App) -> El {
+    let hosts: Vec<&Host> = s.hosts().filter(|h| h.matches(&s.filter.text)).collect();
+    let (git, servers): (Vec<&Host>, Vec<&Host>) = hosts.into_iter().partition(|h| h.is_git());
+    let tiles = s.tiles();
+    let side = col().key("sidebar").h_full().fill(c::SIDEBAR()).border_sides([0.0, 1.0, 0.0, 0.0], c::LINE());
+    if s.rail { rail(s, side.w(RAIL), &servers, &git, &tiles) } else { panel(s, side.w(248.0), &servers, &git, &tiles) }
+}
+
+type Tiles<'a> = HashMap<&'a str, usize>;
+
+fn panel(s: &App, side: El, servers: &[&Host], git: &[&Host], tiles: &Tiles) -> El {
     let q = &s.filter.text;
     let search = row().key("filter-box").mx(10.0).h(30.0).px(8.0).gap(6.0).radius(7.0).fill(c::FIELD()).border(1.0, c::LINE()).focus_within_ring(1.5, 0.0, c::ACCENT()).items_center().child(icon(&SEARCH, 16.0).color(c::FAINT())).child(
         text_input(&s.filter, UI)
@@ -91,33 +108,62 @@ fn sidebar(s: &App) -> El {
             .on_submit(|s: &mut App, _: &mut Tx| s.connect_filter()),
     );
     let mut list = col().key("hosts").w_full().grow(1.0).min_h(0.0).px(8.0).pb(8.0).gap(1.0).scroll(Default::default());
-    let saved: Vec<&Host> = s.saved.iter().filter(|h| h.matches(q)).collect();
-    let config: Vec<&Host> = s.config.iter().filter(|h| h.matches(q)).collect();
-    list = list.child(section("Saved", icon_button("add-host", &PLUS, &format!("Add host ({})", keys::label('N'))).on_press(|s: &mut App, tx: &mut Tx| s.open_form(None, tx))));
+    list = list.child(section("Servers").child(add_button()));
     if let Some(e) = &s.load_error {
         list = list.child(text(e.clone()).font(SMALL).color(c::BAD()).wrap().px(8.0));
-    } else if s.saved.is_empty() {
+    } else if s.hosts().next().is_none() {
         list = list.child(text("Hosts you add appear here.").font(SMALL).color(c::FAINT()).wrap().px(8.0));
     }
-    for h in &saved {
-        list = list.child(host_row(s, h));
+    for h in servers {
+        list = list.child(host_row(s, h, tiles));
     }
-    if !s.config.is_empty() {
-        list = list.child(el().h(10.0)).child(section("~/.ssh/config", icon_button("edit-config", &EDIT, "Edit in a text editor").on_press(app::edit_config)));
-        for h in &config {
-            list = list.child(host_row(s, h));
+    if !git.is_empty() {
+        list = list.child(el().h(8.0)).child(section("Git"));
+        for h in git {
+            list = list.child(host_row(s, h, tiles));
         }
     }
-    if saved.is_empty() && config.is_empty() && !q.trim().is_empty() {
+    if servers.is_empty() && git.is_empty() && !q.trim().is_empty() {
         list = list.child(
             row().key("connect-typed").role("button").focusable(true).label(format!("Connect to {q}")).w_full().px(8.0).py(7.0).radius(7.0).hover(c::HOVER()).child(text(format!("Connect to {}", q.trim())).font(UI).color(c::ACCENT()).truncate()).on_press(|s: &mut App| s.connect_filter()),
         );
     }
-    let local = row().key("local-shell").role("button").label("New local shell").focusable(true).mx(8.0).my(8.0).h(34.0).px(8.0).gap(8.0).radius(7.0).items_center().hover(c::HOVER())
+    let local = row().key("local-shell").role("button").label("New local shell").focusable(true).w_full().h(34.0).px(10.0).gap(10.0).radius(7.0).items_center().hover(c::HOVER())
         .child(icon(&PROMPT, 16.0).color(c::MUTED())).child(text("New local shell").font(UI).color(c::TEXT())).child(spacer()).child(text(keys::label('T')).font(SMALL).color(c::FAINT()))
         .on_press(|s: &mut App| s.connect(None));
-    col().key("sidebar").w(248.0).h_full().fill(c::SIDEBAR()).border_sides([0.0, 1.0, 0.0, 0.0], c::LINE())
-        .child(row().key("drag").w_full().h(44.0).pr(12.0).items_center().window_drag().child(spacer()).child(theme_button())).child(search).child(el().h(12.0)).child(list).child(local)
+    side.child(row().key("drag").w_full().h(44.0).pr(10.0).gap(2.0).items_center().window_drag().child(spacer()).child(theme_button()).child(rail_button("Collapse side panel")))
+        .child(search).child(el().h(8.0)).child(list)
+        .child(row().w_full().padding(8.0).border_sides([1.0, 0.0, 0.0, 0.0], c::LINE()).child(local))
+}
+
+/// The side panel at its narrowest: a tile for each host, named when pointed at.
+fn rail(s: &App, side: El, servers: &[&Host], git: &[&Host], tiles: &Tiles) -> El {
+    let line = || el().w(28.0).h(1.0).my(6.0).fill(c::LINE());
+    let mut list = col().key("hosts").w_full().grow(1.0).min_h(0.0).pb(8.0).gap(2.0).items_center().scroll(Default::default());
+    if let Some(e) = &s.load_error {
+        list = list.child(
+            row().key("load-error").role("button").label(e.clone()).help(e.clone()).help_side(Side::Right).focusable(true).size(36.0, 36.0).my(4.0).radius(9.0).center().border(1.5, c::BAD()).child(text("!").font(TITLE).color(c::BAD())).on_press(|s: &mut App| s.toggle_rail()),
+        );
+    }
+    for h in servers {
+        list = list.child(rail_tile(s, h, tiles));
+    }
+    if !git.is_empty() {
+        if !servers.is_empty() {
+            list = list.child(line());
+        }
+        for h in git {
+            list = list.child(rail_tile(s, h, tiles));
+        }
+    }
+    let list = list.child(el().h(4.0)).child(add_button().help_side(Side::Right));
+    side.items_center().child(el().key("drag").w_full().h(44.0).window_drag())
+        .child(rail_button("Expand side panel").help_side(Side::Right)).child(el().h(4.0))
+        .child(icon_button("rail-search", &SEARCH, &format!("Go to a session or host ({})", keys::label('P'))).help_side(Side::Right).on_press(|s: &mut App, tx: &mut Tx| s.switch(false, tx)))
+        .child(line()).child(list).child(line())
+        .child(theme_button().help_side(Side::Right)).child(el().h(4.0))
+        .child(icon_button("local-shell", &PROMPT, &format!("New local shell ({})", keys::label('T'))).help_side(Side::Right).on_press(|s: &mut App| s.connect(None)))
+        .child(el().h(12.0))
 }
 
 /// Switches to the other of light and dark. Following macOS is in the View menu.
@@ -126,24 +172,60 @@ fn theme_button() -> El {
     icon_button("theme", i, label).on_press(move |s: &mut App, tx: &mut Tx| s.set_theme(to, tx))
 }
 
-fn section(title: &str, action: El) -> El {
-    row().w_full().h(28.0).pl(8.0).items_center().child(text(title.to_owned()).font(SMALL).color(c::FAINT())).child(spacer()).child(action)
+fn rail_button(label: &str) -> El {
+    icon_button("rail", &PANEL, &format!("{label} ({})", keys::label('B'))).on_press(|s: &mut App| s.toggle_rail())
 }
 
-fn host_row(s: &App, h: &Host) -> El {
-    let live = s.tabs.iter().any(|t| t.live() && t.connected && t.host.as_ref().is_some_and(|x| x.id == h.id));
+fn add_button() -> El {
+    icon_button("add-host", &PLUS, &format!("Add host ({})", keys::label('N'))).on_press(|s: &mut App, tx: &mut Tx| s.open_form(None, tx))
+}
+
+fn section(title: &str) -> El {
+    row().w_full().h(28.0).pl(8.0).pr(4.0).items_center().child(text(title.to_owned()).font(SMALL).color(c::FAINT())).child(spacer())
+}
+
+/// A host's initials on its colour, with a green dot while there's a session on it.
+fn tile(s: &App, h: &Host, tiles: &Tiles, size: f32) -> El {
+    let fill = tiles.get(h.id.as_str()).map_or(c::GIT_TILE, |i| c::TILES[*i]);
+    let mut t = row().size(size, size).radius(size * 0.25).center().fill(Color::srgb(fill)).child(text(h.initials()).font(UI_MED).color(Color::WHITE));
+    if s.session_on(&h.id).is_some() {
+        t = t.child(el().pin(None, None, Some(-4.0), Some(-4.0)).size(12.0, 12.0).radius(6.0).fill(c::OK()).border(2.0, c::SIDEBAR()));
+    }
+    t
+}
+
+fn in_front(s: &App, h: &Host) -> bool {
+    s.tab().and_then(|t| t.host.as_ref()).is_some_and(|x| x.id == h.id)
+}
+
+fn host_row(s: &App, h: &Host, tiles: &Tiles) -> El {
+    let on = in_front(s, h);
     let address = h.address();
     let mut names = col().grow(1.0).min_w(0.0).child(text(h.name.clone()).font(UI_MED).color(c::TEXT()).truncate());
     if address != h.name {
         names = names.child(text(address).font(SMALL).color(c::MUTED()).truncate());
     }
-    let (i, label) = if h.from_config { (&COPY, format!("Save an editable copy of {}", h.name)) } else { (&EDIT, format!("Edit {}", h.name)) };
-    let (open, edit) = (h.clone(), h.clone());
-    row().key(format!("host-{}", h.id)).role("button").label(format!("Connect to {}", h.name)).focusable(true).w_full().min_h(44.0).pl(8.0).pr(4.0).gap(9.0).radius(7.0).items_center().hover(c::HOVER())
-        .child(icon(&SERVER, 16.0).color(if live { c::OK() } else { c::FAINT() }))
+    let (open, more, right) = (h.clone(), h.clone(), h.clone());
+    let key = format!("more-{}", h.id);
+    let at = key.clone();
+    row().key(format!("host-{}", h.id)).role("button").label(format!("Connect to {}", h.name)).focusable(true).hover_group().w_full().min_h(46.0).pl(8.0).pr(6.0).gap(10.0).radius(8.0).items_center()
+        .fill(if on { c::ACTIVE() } else { Color::TRANSPARENT }).hover(if on { c::ACTIVE() } else { c::HOVER() })
+        .child(tile(s, h, tiles, 30.0))
         .child(names)
-        .child(icon_button(format!("edit-{}", h.id), i, &label).on_press(move |s: &mut App, tx: &mut Tx| s.open_form(Some(&edit), tx)))
+        .child(icon_button(key, &MORE, &format!("More for {}", h.name)).group_opacity(if on { 1.0 } else { 0.0 }, 1.0).on_press(move |s: &mut App, tx: &mut Tx| app::open_host_menu(s, &more, at.as_str(), tx)))
         .on_press(move |s: &mut App| s.connect(Some(open.clone())))
+        .on_secondary_press(move |s: &mut App, p, tx| app::open_host_menu(s, &right, p, tx))
+}
+
+fn rail_tile(s: &App, h: &Host, tiles: &Tiles) -> El {
+    let address = h.address();
+    let about = if address == h.name { address } else { format!("{}\n{address}", h.name) };
+    let (open, right) = (h.clone(), h.clone());
+    row().key(format!("host-{}", h.id)).role("button").label(format!("Connect to {}", h.name)).help(about).help_side(Side::Right).focusable(true).size(46.0, 46.0).radius(12.0).center()
+        .border(2.0, if in_front(s, h) { c::ACCENT() } else { Color::TRANSPARENT }).hover(c::HOVER())
+        .child(tile(s, h, tiles, 34.0))
+        .on_press(move |s: &mut App| s.connect(Some(open.clone())))
+        .on_secondary_press(move |s: &mut App, p, tx| app::open_host_menu(s, &right, p, tx))
 }
 
 // ── Tabs ────────────────────────────────────────────────────────────────────────────────────
@@ -238,6 +320,10 @@ fn footer(s: &App, t: &Tab) -> El {
             (_, None) => "The session was stopped.".into(),
         };
         return notice(&CLOSE, c::BAD(), why, reconnect());
+    }
+    if t.wants_password && let Some(h) = t.host.clone().filter(|h| s.has_password(h)) {
+        let copy = button("copy-password", Some(&COPY), "Copy password", false).on_press(move |s: &mut App, tx: &mut Tx| s.copy_password(&h, tx));
+        return notice(&LOCK, c::ACCENT(), format!("Answer in the terminal above. The saved password can be copied, then pasted with {}.", keys::label('V')), Some(copy));
     }
     if t.secret {
         return notice(&LOCK, c::ACCENT(), "Answer in the terminal above. It goes straight to the host and isn't saved.".into(), None);
@@ -382,9 +468,12 @@ fn form(f: &Form) -> El {
         let ring = if error.is_some() { c::BAD() } else { c::LINE() };
         let mut out = col().key(format!("field-{id}")).w_full().gap(5.0).child(text(label).font(UI_MED).color(c::TEXT())).child(
             row().h(32.0).w_full().px(9.0).radius(7.0).fill(c::FIELD()).border(1.0, ring).focus_within_ring(1.5, 0.0, c::ACCENT()).items_center().child(
-                text_input(edit, UI).key(format!("form-{id}")).label(label).single_line().spellcheck(false).grow(1.0).color(c::TEXT()).placeholder(hint, c::FAINT())
-                    .on_edit_opt(move |s: &mut App| s.form.as_mut().map(get))
-                    .on_submit(|s: &mut App, _: &mut Tx| s.submit_form(true)),
+                {
+                    let input = text_input(edit, UI).key(format!("form-{id}")).label(label).single_line().spellcheck(false).grow(1.0).color(c::TEXT()).placeholder(hint, c::FAINT())
+                        .on_edit_opt(move |s: &mut App| s.form.as_mut().map(get))
+                        .on_submit(|s: &mut App, _: &mut Tx| s.submit_form(true));
+                    if id == "password" { input.secure() } else { input }
+                },
             ),
         );
         if let Some(e) = error {
@@ -392,6 +481,21 @@ fn form(f: &Form) -> El {
         }
         out
     };
+    let hint = if f.has_password { "Saved. Type a new one to replace it" } else { "Optional. Kept in the Mac's Keychain" };
+    let password = || field("password", "Password", if f.password_for.is_some() && !f.has_password { "Kept in the Mac's Keychain" } else { hint }, &f.password, |f| &mut f.password);
+    let scrim = |body: El| el().key("scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(Color::BLACK.alpha(if c::is_light() { 0.25 } else { 0.5 })).center().child(body);
+    if let Some(h) = &f.password_for {
+        let title = format!("Password for {}", h.name);
+        let actions = row().w_full().pt(6.0).gap(8.0).child(spacer())
+            .child(button("form-cancel", None, "Cancel", false).on_press(|s: &mut App| s.form = None))
+            .child(button("form-save", None, "Save password", true).on_press(|s: &mut App| s.submit_form(false)));
+        return scrim(
+            col().key("form").role("dialog").label(title.clone()).modal(true, |s: &mut App| s.form = None).w(400.0).padding(22.0).gap(14.0).radius(12.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow())
+                .child(text(title).font(TITLE).color(c::TEXT()).truncate())
+                .child(text(format!("Used to log in to {}, and only there.", h.address())).font(UI).color(c::MUTED()).wrap())
+                .child(password()).child(actions),
+        );
+    }
     let mut actions = row().w_full().pt(6.0).gap(8.0).items_center();
     if f.editing.is_some() {
         let label = if f.confirm_delete { "Really delete?" } else { "Delete" };
@@ -401,15 +505,22 @@ fn form(f: &Form) -> El {
         .child(button("form-cancel", None, "Cancel", false).on_press(|s: &mut App| s.form = None))
         .child(button("form-save", None, "Save", false).on_press(|s: &mut App| s.submit_form(false)))
         .child(button("form-connect", Some(&LINK), "Save and connect", true).on_press(|s: &mut App| s.submit_form(true)));
-    let mut body = col().key("form").role("dialog").label(if f.editing.is_some() { "Edit host" } else { "Add host" }).modal(true, |s: &mut App| s.form = None).w(440.0).padding(22.0).gap(14.0).radius(12.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow())
+    let mut body = col().key("form").role("dialog").label(if f.editing.is_some() { "Edit host" } else { "Add host" }).modal(true, |s: &mut App| s.form = None).w(440.0).padding(20.0).gap(12.0).radius(12.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow())
         .child(text(if f.editing.is_some() { "Edit host" } else { "Add host" }).font(TITLE).color(c::TEXT()))
-        .child(field("address", "Address", "deploy@203.0.113.7", &f.address, |f| &mut f.address))
+        .child(
+            row().w_full().gap(10.0)
+                .child(el().grow(1.0).min_w(0.0).child(field("address", "Address", "deploy@203.0.113.7", &f.address, |f| &mut f.address)))
+                .child(el().w(84.0).child(field("port", "Port", "22", &f.port, |f| &mut f.port))),
+        );
+    if vault::AVAILABLE {
+        body = body.child(password());
+    }
+    body = body
         .child(field("name", "Name", "Optional", &f.name, |f| &mut f.name))
-        .child(field("port", "Port", "22", &f.port, |f| &mut f.port))
         .child(field("identity", "Key file", "Optional. ssh tries your usual keys", &f.identity, |f| &mut f.identity))
         .child(field("jump", "Jump host", "Optional, like admin@bastion", &f.jump, |f| &mut f.jump));
     if let Some((_, e)) = f.error.as_ref().filter(|e| e.0 == "save") {
         body = body.child(text(e.clone()).role("alert").font(SMALL).color(c::BAD()).wrap());
     }
-    el().key("scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(Color::BLACK.alpha(if c::is_light() { 0.25 } else { 0.5 })).center().child(body.child(actions))
+    scrim(body.child(actions))
 }

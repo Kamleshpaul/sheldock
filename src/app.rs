@@ -1,6 +1,6 @@
 //! The app's state and what happens to it. `ui` draws it; nothing here draws.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
-use rune::{Drag, Key, KeyEvent, Phase, TextEdit, Tray, TrayItem, Tx, Waker, WheelEvent};
+use rune::{Drag, Key, KeyEvent, Phase, PopupAnchor, PopupItem, PopupMenu, TextEdit, Tray, TrayItem, Tx, Waker, WheelEvent};
 
 use crate::complete::{self, Dialect, Facts, Kind, Need, Suggestion};
 use crate::hosts::{self, Host};
@@ -19,6 +19,7 @@ use crate::screen::{self, Frame, Painter};
 use crate::session::{self, Note, Session, Size};
 use crate::specs::Gen;
 use crate::theme::{self, Theme};
+use crate::vault;
 
 pub struct Tab {
     pub id: u32,
@@ -56,6 +57,8 @@ pub struct Tab {
     pub direct: bool,
     /// The program is asking for a password or a host key.
     pub secret: bool,
+    /// It's a password, which could be the saved one: at login, or for `sudo`.
+    pub wants_password: bool,
     pub frame: Frame,
     painter: Painter,
     wheel: f32,
@@ -216,7 +219,9 @@ impl Tab {
         s.proxy.dirty.store(false, Ordering::Release);
         s.proxy.light.store(theme::is_light(), Ordering::Relaxed);
         self.frame = self.painter.frame(&s.term.lock(), theme::mono(size), cell);
-        self.secret = session::is_secret_prompt(&s.prompt_line());
+        let line = s.prompt_line();
+        self.secret = session::is_secret_prompt(&line);
+        self.wants_password = self.secret && line.to_lowercase().contains("password");
     }
 }
 
@@ -230,6 +235,11 @@ pub struct Form {
     pub port: TextEdit,
     pub identity: TextEdit,
     pub jump: TextEdit,
+    pub password: TextEdit,
+    /// There's one saved already.
+    pub has_password: bool,
+    /// Only the password is asked for, for this host.
+    pub password_for: Option<Host>,
     pub error: Option<(&'static str, String)>,
     pub confirm_delete: bool,
 }
@@ -267,6 +277,10 @@ pub struct App {
     in_front: Option<u32>,
     pub toast: Option<(String, Instant)>,
     pub theme: Theme,
+    /// The side panel shows only tiles.
+    pub rail: bool,
+    /// Which hosts have a saved password, and whose it is. See [`hosts::Settings`].
+    passwords: BTreeMap<String, String>,
     /// The colours the terminals were last drawn in.
     drawn_light: bool,
     /// Ticks the theme in the menus.
@@ -295,6 +309,7 @@ pub fn init() -> App {
         Ok(h) => (h, None),
         Err(e) => (Vec::new(), Some(e)),
     };
+    let settings = hosts::load_settings();
     App {
         saved,
         config: hosts::load_config(),
@@ -307,7 +322,9 @@ pub fn init() -> App {
         turns: 0,
         in_front: None,
         toast: None,
-        theme: hosts::load_settings().theme,
+        theme: settings.theme,
+        rail: settings.rail,
+        passwords: settings.passwords,
         drawn_light: theme::is_light(),
         on_theme: None,
         font: 13.0,
@@ -362,7 +379,7 @@ impl App {
     fn new_tab(&self, host: Option<Host>) -> Tab {
         let id = session::next_id();
         let local = host.is_none();
-        let session = Session::open(id, host.as_ref(), self.size(), self.notes.0.clone(), self.wake.clone());
+        let session = Session::open(id, host.as_ref(), host.as_ref().and_then(|h| self.passwords.get(&h.id)).map(String::as_str), self.size(), self.notes.0.clone(), self.wake.clone());
         let mut values = HashMap::new();
         values.insert(Gen::Host, self.hosts().map(|h| h.name.clone()).collect());
         Tab {
@@ -390,6 +407,7 @@ impl App {
             recall: None,
             direct: false,
             secret: false,
+            wants_password: false,
             frame: Frame::default(),
             painter: Painter::default(),
             wheel: 0.0,
@@ -501,9 +519,10 @@ impl App {
     }
 
     pub fn open_form(&mut self, host: Option<&Host>, tx: &mut Tx) {
-        let mut f = Form::default();
+        let mut f = Form { password: TextEdit::new("").secure(), ..Form::default() };
         if let Some(h) = host {
             f.editing = (!h.from_config).then(|| h.id.clone());
+            f.has_password = f.editing.is_some() && self.has_password(h);
             f.name = TextEdit::new(h.name.as_str());
             f.address = TextEdit::new(if h.user.is_empty() { h.hostname.clone() } else { format!("{}@{}", h.user, h.hostname) });
             f.port = TextEdit::new(h.port.map(|p| p.to_string()).unwrap_or_default());
@@ -515,8 +534,70 @@ impl App {
         tx.focus("form-address", false);
     }
 
+    /// Asks for a host's password, to save it.
+    pub fn open_password(&mut self, host: &Host, tx: &mut Tx) {
+        self.switcher = None;
+        self.form = Some(Form { password: TextEdit::new("").secure(), has_password: self.has_password(host), password_for: Some(host.clone()), ..Form::default() });
+        tx.focus("form-password", false);
+    }
+
+    pub fn has_password(&self, h: &Host) -> bool {
+        vault::AVAILABLE && self.passwords.contains_key(&h.id)
+    }
+
+    fn save_password(&mut self, h: &Host, password: &str) -> Result<(), String> {
+        let account = session::account(h)?;
+        vault::set(&account, password)?;
+        if self.passwords.get(&h.id).is_some_and(|a| *a != account) {
+            self.forget_password(&h.id)?;
+        }
+        self.passwords.insert(h.id.clone(), account);
+        self.save_settings();
+        Ok(())
+    }
+
+    pub fn forget_password(&mut self, id: &str) -> Result<(), String> {
+        let Some(account) = self.passwords.get(id).cloned() else { return Ok(()) };
+        // Two entries for one host share it.
+        if !self.passwords.iter().any(|(i, a)| i != id && *a == account) {
+            vault::delete(&account)?;
+        }
+        self.passwords.remove(id);
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Puts a host's password on the clipboard, unseen: clipboard histories are told to skip it,
+    /// and it's taken off again if it's still there after a while.
+    pub fn copy_password(&mut self, h: &Host, tx: &mut Tx) {
+        const FOR: Duration = Duration::from_secs(45);
+        // Back to the terminal, to paste it.
+        self.focused = None;
+        let Some(account) = self.passwords.get(&h.id) else { return };
+        match vault::get(account) {
+            Ok(p) => {
+                tx.copy_secret(p, FOR);
+                self.say(format!("Password copied. It leaves the clipboard in {} seconds", FOR.as_secs()));
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
     pub fn submit_form(&mut self, connect: bool) {
         let Some(f) = &mut self.form else { return };
+        let password = f.password.text.to_string();
+        if let Some(h) = f.password_for.clone() {
+            let done = if password.is_empty() { Err("Type the password to save".into()) } else { self.save_password(&h, &password) };
+            match (done, &mut self.form) {
+                (Ok(()), _) => {
+                    self.form = None;
+                    self.say(format!("Password for {} saved in the Keychain", h.name));
+                }
+                (Err(e), Some(f)) => f.error = Some(("password", e)),
+                _ => {}
+            }
+            return;
+        }
         let mut host = match hosts::validate(&f.name.text, &f.address.text, &f.port.text, &f.identity.text, &f.jump.text) {
             Ok(h) => h,
             Err(e) => return f.error = Some(e),
@@ -532,6 +613,21 @@ impl App {
                 host.id = format!("h{now:x}");
                 next.push(host.clone());
             }
+        }
+        // One for another address isn't this host's any more.
+        let kept = if password.is_empty() {
+            match self.passwords.get(&host.id) {
+                Some(a) if session::account(&host).as_ref() != Ok(a) => self.forget_password(&host.id),
+                _ => Ok(()),
+            }
+        } else {
+            self.save_password(&host, &password)
+        };
+        if let Err(e) = kept {
+            if let Some(f) = &mut self.form {
+                f.error = Some(("password", e));
+            }
+            return;
         }
         if let Err(e) = self.store(next) {
             if let Some(f) = &mut self.form {
@@ -551,6 +647,9 @@ impl App {
             return;
         }
         let id = f.editing.clone();
+        if let Some(Err(e)) = id.as_ref().map(|id| self.forget_password(id)) {
+            return self.say(e);
+        }
         let next = self.saved.iter().filter(|h| Some(&h.id) != id.as_ref()).cloned().collect();
         match self.store(next) {
             Ok(()) => self.form = None,
@@ -579,9 +678,45 @@ impl App {
         // The button took focus; give it back to whatever is being typed into.
         self.focused = None;
         tx.set_color_scheme(theme.scheme());
-        if let Err(e) = hosts::save_settings(&hosts::Settings { theme }) {
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = hosts::save_settings(&hosts::Settings { theme: self.theme, rail: self.rail, passwords: self.passwords.clone() }) {
             self.say(e);
         }
+    }
+
+    /// Narrows the side panel to tiles, or widens it again.
+    pub fn toggle_rail(&mut self) {
+        self.rail = !self.rail;
+        // What was being searched for would go on hiding hosts, out of sight.
+        self.filter.clear();
+        self.focused = None;
+        self.save_settings();
+    }
+
+    /// Which tile colour each host has, by id. It follows from the host, so it stays put as others
+    /// come and go, except that no two share one while there are enough.
+    pub fn tiles(&self) -> HashMap<&str, usize> {
+        const N: usize = theme::TILES.len();
+        let mut used = [0; N];
+        let mut out = HashMap::new();
+        // New hosts are added last here, so they take what's left.
+        for h in self.config.iter().chain(&self.saved).filter(|h| !h.is_git()) {
+            let own = h.id.bytes().fold(0x811c_9dc5_u32, |a, b| (a ^ u32::from(b)).wrapping_mul(0x0100_0193)) as usize % N;
+            let least = used.iter().min().copied().unwrap_or(0);
+            let at = (0..N).map(|i| (own + i) % N).find(|i| used[*i] == least).unwrap_or(own);
+            used[at] += 1;
+            out.insert(h.id.as_str(), at);
+        }
+        out
+    }
+
+    /// The session to go to for a host: the last used of those that are open.
+    pub fn session_on(&self, host: &str) -> Option<usize> {
+        let on = |t: &Tab| t.live() && t.connected && t.host.as_ref().is_some_and(|h| h.id == host);
+        self.tabs.iter().enumerate().filter(|(_, t)| on(t)).max_by_key(|(_, t)| t.used).map(|(i, _)| i)
     }
 
     pub fn zoom(&mut self, by: f32) {
@@ -859,6 +994,7 @@ pub fn on_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         't' => s.connect(None),
         'n' => s.open_form(None, tx),
         'w' => s.close_front(tx),
+        'b' => s.toggle_rail(),
         'k' => s.clear_screen(),
         '=' | '+' => s.zoom(1.0),
         '-' => s.zoom(-1.0),
@@ -1137,6 +1273,51 @@ pub fn toggle_direct(s: &mut App, _: &mut Tx) {
     if let Some(t) = s.tab_mut() {
         t.direct = !t.direct;
     }
+}
+
+/// What else can be done with a host.
+pub fn host_menu(s: &App, h: &Host) -> PopupMenu {
+    let open = s.session_on(&h.id).is_some();
+    let mut m = PopupMenu::new();
+    if open {
+        m = m.item(PopupItem::new("go", "Go to Session"));
+    }
+    m = m.item(PopupItem::new("connect", if open { "Open Another Session" } else { "Connect" })).item(PopupItem::new("copy", "Copy Address")).separator();
+    if s.has_password(h) {
+        m = m.item(PopupItem::new("copy-password", "Copy Password")).item(PopupItem::new("password", "Change Password…")).item(PopupItem::new("forget", "Forget Password")).separator();
+    } else if vault::AVAILABLE && !h.is_git() {
+        m = m.item(PopupItem::new("password", "Save Password…")).separator();
+    }
+    if h.from_config { m.item(PopupItem::new("edit", "Save an Editable Copy…")).item(PopupItem::new("config", "Edit ~/.ssh/config")) } else { m.item(PopupItem::new("edit", "Edit…")) }
+}
+
+pub fn open_host_menu(s: &App, h: &Host, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    let h = h.clone();
+    tx.popup_menu(host_menu(s, &h), at, move |s: &mut App, picked, tx| {
+        // The button took focus.
+        s.focused = None;
+        match picked {
+            Some("go") => {
+                if let Some(i) = s.session_on(&h.id) {
+                    s.select_tab(i);
+                }
+            }
+            Some("connect") => s.connect(Some(h)),
+            Some("copy") => {
+                tx.copy(h.address());
+                s.say("Address copied");
+            }
+            Some("copy-password") => s.copy_password(&h, tx),
+            Some("password") => s.open_password(&h, tx),
+            Some("forget") => {
+                let done = s.forget_password(&h.id);
+                s.say(done.err().unwrap_or_else(|| format!("Password for {} deleted", h.name)));
+            }
+            Some("edit") => s.open_form(Some(&h), tx),
+            Some("config") => edit_config(s, tx),
+            _ => {}
+        }
+    });
 }
 
 pub fn edit_config(_: &mut App, tx: &mut Tx) {

@@ -44,7 +44,7 @@ The code is laid out by hand with long lines, so please don't run `cargo fmt` ov
 ## Rules worth keeping
 
 - `~/.ssh/config` is never written.
-- Passwords and passphrases go from the keyboard to `ssh`, and are never stored or logged.
+- Passwords and passphrases go from the keyboard to `ssh`, and are never logged. One the user saves is kept in the Keychain and nowhere else, and is given only to `ssh`'s own question for that user and host. See `src/vault.rs`.
 - Completion never opens a second connection and never changes anything on a host.
 - Colours come from `src/theme.rs`, in a light and a dark version. A test checks their contrast.
 

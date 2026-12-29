@@ -19,6 +19,8 @@ use rune::Waker;
 use crate::hosts::{self, Host};
 use crate::probe::{Answer, Target};
 use crate::theme;
+#[cfg(unix)]
+use crate::vault;
 
 /// What background threads tell the app.
 pub enum Note {
@@ -139,6 +141,18 @@ fn config_args() -> Vec<String> {
     std::env::var_os("SHELDOCK_SSH_CONFIG").map_or(Vec::new(), |f| vec!["-F".into(), f.to_string_lossy().into_owned()])
 }
 
+/// The `user@host:port` that `ssh` would really go to, with everything in its config applied.
+pub fn account(h: &Host) -> Result<String, String> {
+    let ssh = if cfg!(windows) { "ssh.exe" } else { "/usr/bin/ssh" };
+    let out = std::process::Command::new(ssh).arg("-G").args(config_args()).args(h.ssh_args()).output().map_err(|e| format!("Couldn't run ssh: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let get = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).filter(|v| !v.is_empty());
+    match (get("user"), get("hostname"), get("port")) {
+        (Some(u), Some(h), Some(p)) => Ok(format!("{u}@{}:{p}", h.to_lowercase())),
+        _ => Err(format!("ssh can't use this host: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
 /// What to run, and how to ask questions of it. The process id is filled in once it has one.
 #[cfg(unix)]
 fn command(id: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
@@ -196,16 +210,24 @@ fn command(_: u32, host: Option<&Host>) -> Result<(Shell, Target), String> {
 }
 
 impl Session {
-    /// Runs `ssh` to `host`, or the user's shell when there's none.
-    pub fn open(id: u32, host: Option<&Host>, size: Size, notes: Sender<Note>, wake: Waker) -> Result<Session, String> {
+    /// Runs `ssh` to `host`, or the user's shell when there's none. `account` is whose saved
+    /// password it may use.
+    pub fn open(id: u32, host: Option<&Host>, account: Option<&str>, size: Size, notes: Sender<Note>, wake: Waker) -> Result<Session, String> {
         let (shell, target) = command(id, host)?;
-        let env = HashMap::from([
+        let mut env = HashMap::from([
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
             ("TERM_PROGRAM".to_owned(), "Sheldock".to_owned()),
             // A Mac app launched from Finder has no locale, and shells then mangle UTF-8.
             ("LANG".to_owned(), std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into())),
         ]);
+        #[cfg(unix)]
+        if let Some(a) = account.filter(|_| host.is_some()) {
+            // Beside the sockets, and named like them, so it's cleared away with them.
+            env.extend(vault::env(a, &socket_dir().join(format!("ctl-{}-{id}-given", std::process::id()))));
+        }
+        #[cfg(windows)]
+        let _ = (account, &mut env);
         let options = Options { shell: Some(shell), working_directory: Some(hosts::home()), drain_on_exit: true, env, #[cfg(windows)] escape_args: true };
         let pty = tty::new(&options, size.window(), id as u64).map_err(|e| format!("Couldn't start: {e}"))?;
         #[cfg(unix)]
