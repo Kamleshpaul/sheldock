@@ -31,6 +31,19 @@ pub fn for_terminal(ev: &KeyEvent, mac: bool) -> KeyEvent {
     ev
 }
 
+/// ⌘ with an arrow or Delete edits a line anywhere on a Mac; this is what does so in a shell.
+pub fn mac_editing(ev: &KeyEvent, mac: bool) -> Option<u8> {
+    if !mac || !ev.mods.cmd || ev.mods.alt || ev.mods.ctrl {
+        return None;
+    }
+    match ev.key {
+        Key::Left => Some(0x01),
+        Key::Right => Some(0x05),
+        Key::Backspace => Some(0x15),
+        _ => None,
+    }
+}
+
 /// A shortcut as Rune's menus spell it.
 pub fn shortcut(c: char) -> String {
     if MAC || !c.is_ascii_alphabetic() { format!("mod+{c}") } else { format!("mod+shift+{c}") }

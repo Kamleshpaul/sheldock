@@ -55,10 +55,10 @@ Windows support is new, and has one limit: Windows' OpenSSH can't share a connec
 | | |
 |---|---|
 | ⌃Tab or ⌘P | Go to a session or host: type to search, ⌃Tab or ↑ ↓ to move, Return to go |
-| Tab | Complete, or take the chosen suggestion |
+| Tab | Take the chosen suggestion, or the first |
 | → | Take the grey text (⌥→ takes one word) |
-| ↑ ↓ | History, or choose in the list |
-| ⌃C ⌃D ⌃Z ⌃L | Sent to the shell |
+| ↓ ↑ | Choose in the list |
+| Esc | Hide the list |
 | ⌘T ⌘N | Local shell, add host |
 | ⌘W, ⌘1–9, ⇧⌘[ ] | Close and switch sessions |
 | ⌘B | Collapse or expand the side panel |
@@ -66,7 +66,7 @@ Windows support is new, and has one limit: Windows' OpenSSH can't share a connec
 
 On Windows, ⌘ with a letter is Ctrl+Shift with it, so Ctrl+C and the rest still reach the shell. Ctrl+C copies when something is selected.
 
-Full-screen programs (vim, htop) and password prompts take the keyboard directly. "Type directly" does the same for anything else that reacts to single keys.
+You type at the shell's own prompt, and suggestions open beside the cursor. Every other key goes to the shell or the program that's running, so ↑, ⌃R, menus, vim and password prompts work as in any terminal.
 
 ## Theme
 

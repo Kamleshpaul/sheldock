@@ -103,7 +103,20 @@ impl Ui {
         self.frame();
     }
     fn line(&self) -> &str {
-        &self.rt.state.tab().unwrap().input.text
+        self.rt.state.tab().unwrap().line.text()
+    }
+    /// Waits for the shell's echo to make the line this.
+    #[track_caller]
+    fn line_is(&mut self, want: &str) {
+        self.until(want, |a| a.tab().is_some_and(|t| t.line.known() && t.line.text() == want));
+    }
+    /// Types at a prompt, one key after another as a person would, and sees it there.
+    #[track_caller]
+    fn types(&mut self, s: &str) {
+        self.until("a prompt", |a| a.tab().is_some_and(|t| t.line.known()));
+        let want = format!("{}{s}", self.line());
+        self.typed(s);
+        self.line_is(&want);
     }
 }
 
@@ -125,7 +138,7 @@ fn a_local_shell_runs_completes_and_recalls() {
     ui.until("the shell answers", |a| a.tab().is_some_and(|t| !t.cwd.is_empty() && !t.facts.commands.is_empty()));
     ui.typed(&format!("cd '{}'", dir.display()));
     ui.key(Key::Enter);
-    assert_eq!(ui.line(), "", "the line clears once run");
+    ui.line_is("");
     ui.typed("echo $((40+2))x");
     ui.key(Key::Enter);
     ui.until("output", shows("42x"));
@@ -135,24 +148,24 @@ fn a_local_shell_runs_completes_and_recalls() {
     ui.typed("cat pro");
     ui.until("the folder", |a| a.tab().unwrap().suggestions.iter().any(|s| s.line == "cat projects/"));
     ui.key(Key::Tab);
-    assert_eq!(ui.line(), "cat projects/");
+    ui.line_is("cat projects/");
     ui.until("its contents", |a| a.tab().unwrap().suggestions.iter().any(|s| s.line == "cat projects/notes.txt "));
     ui.typed("no");
     ui.key(Key::Tab);
-    assert_eq!(ui.line(), "cat projects/notes.txt ");
+    ui.line_is("cat projects/notes.txt ");
     ui.chord(Key::Text("c".into()), |m| m.ctrl = true);
-    assert_eq!(ui.line(), "", "Ctrl-C drops the line");
+    ui.line_is("");
 
     // Grey text from history, taken with the right arrow; Up walks back.
-    ui.typed("echo $");
-    assert_eq!(ui.rt.state.tab().unwrap().ghost.as_deref(), Some("((40+2))x"));
+    ui.types("echo $");
+    ui.until("grey text", |a| a.tab().unwrap().ghost() == Some("((40+2))x"));
     ui.key(Key::Right);
-    assert_eq!(ui.line(), "echo $((40+2))x");
+    ui.line_is("echo $((40+2))x");
     ui.chord(Key::Text("u".into()), |m| m.ctrl = true);
     ui.key(Key::Up);
-    assert_eq!(ui.line(), "echo $((40+2))x");
+    ui.line_is("echo $((40+2))x");
     ui.key(Key::Down);
-    assert_eq!(ui.line(), "");
+    ui.line_is("");
 
     // A shell started inside this one is where completion looks next.
     ui.typed("bash");
@@ -170,11 +183,11 @@ fn a_local_shell_runs_completes_and_recalls() {
     ui.typed("less projects/notes.txt /etc/services");
     ui.key(Key::Enter);
     ui.until("less", |a| a.tab().unwrap().frame.alt_screen);
-    assert!(ui.rt.find("composer").is_none());
+    assert!(!ui.rt.state.tab().unwrap().line.known());
     ui.typed("q");
     ui.until("the prompt again", |a| !a.tab().unwrap().frame.alt_screen);
     ui.typed("ec");
-    assert_eq!(ui.line(), "ec", "focus came back to the line");
+    ui.line_is("ec");
     ui.chord(Key::Text("u".into()), |m| m.ctrl = true);
 
     // A password prompt is answered in the terminal and never kept.
@@ -255,7 +268,7 @@ fn powershell_runs_completes_and_is_interrupted() {
     // Ctrl+C as Windows sends it: the line goes, then what's running does.
     let ctrl_c = |ui: &mut Ui| ui.chord(Key::Command('c'), |m| (m.ctrl, m.cmd) = (true, true));
     ctrl_c(&mut ui);
-    assert_eq!(ui.line(), "");
+    ui.line_is("");
     ui.typed("Start-Sleep 60; echo never");
     ui.key(Key::Enter);
     std::thread::sleep(Duration::from_secs(2));
@@ -290,7 +303,7 @@ fn the_switcher_goes_back_and_finds_by_name() {
         assert_eq!(front(&ui), want);
     }
     ui.typed("ec");
-    assert_eq!(ui.line(), "ec", "typing goes to the session it went to");
+    ui.line_is("ec");
 
     // Again and again moves along the list, and wraps; Shift goes back.
     ui.chord(Key::Tab, |m| m.ctrl = true);
@@ -310,7 +323,8 @@ fn the_switcher_goes_back_and_finds_by_name() {
     assert!(ui.rt.state.places().is_empty(), "spaces don't make an address");
     ui.key(Key::Escape);
     assert!(ui.rt.state.switcher.is_none(), "Escape leaves everything as it was");
-    assert_eq!((front(&ui), ui.line()), (ids[1], "ec"));
+    assert_eq!(front(&ui), ids[1]);
+    ui.line_is("ec");
     ui.chord(Key::Command('p'), |m| (m.cmd, m.ctrl, m.shift) = (true, !keys::MAC, !keys::MAC));
     ui.typed("zz@203.0.113.9");
     ui.frame();
@@ -428,19 +442,64 @@ fn an_exact_name_wins_and_a_new_address_is_always_offered() {
 
 #[cfg(unix)]
 #[test]
-fn hosts_still_complete_after_a_command_and_a_paste_goes_to_the_line() {
+fn hosts_still_complete_after_a_command_and_a_paste_adds_to_the_line() {
     let mut ui = Ui::new();
     ui.rt.state.saved = vec![hosts::validate("bastion", "192.0.2.9", "", "", "").unwrap()];
     ui.rt.state.connect(None);
     ui.until("the shell", |a| a.tab().is_some_and(|t| !t.cwd.is_empty()));
-    ui.typed("cd /usr");
+    ui.types("cd /usr");
     ui.key(Key::Enter);
     ui.until("the folder", |a| a.tab().unwrap().cwd == "/usr");
-    ui.typed("ssh bas");
+    ui.types("ssh bas");
     assert!(ui.rt.state.tab().unwrap().suggestions.iter().any(|s| s.line == "ssh bastion "));
     ui.rt.update(|s, tx| crate::app::paste(s.tab_mut().unwrap(), "tion", tx));
     ui.frame();
-    assert_eq!(ui.line(), "ssh bastion");
+    ui.line_is("ssh bastion");
+}
+
+/// Like many menus, this one draws in place rather than taking over the screen.
+#[cfg(unix)]
+const MENU: &str = r#"#!/bin/bash
+at=1; printf '\e[?25l'
+while :; do
+  printf '\rpicked %s ' $at
+  IFS= read -rsn1 k
+  if [ "$k" = $'\e' ]; then read -rsn2 r; [ "$r" = '[B' ] && at=$((at+1)); [ "$r" = '[A' ] && at=$((at-1))
+  elif [ -z "$k" ]; then printf '\e[?25h\nchose %s\n' $at; exit; fi
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn a_menu_drawn_in_place_has_every_key() {
+    let menu = scratch().join("menu.sh");
+    fs::write(&menu, MENU).unwrap();
+    let mut ui = Ui::new();
+    ui.press("welcome-shell");
+    ui.until("the shell answers", |a| a.tab().is_some_and(|t| !t.facts.commands.is_empty()));
+    ui.types(&format!("bash '{}'", menu.display()));
+    ui.key(Key::Enter);
+    ui.until("the menu", shows("picked 1"));
+    for (key, n) in [(Key::Down, 2), (Key::Down, 3), (Key::Up, 2)] {
+        ui.key(key);
+        ui.until("the arrow", shows(&format!("picked {n}")));
+    }
+    assert!(!ui.rt.state.tab().unwrap().list_open() && ui.rt.find("suggestions").is_none());
+    ui.key(Key::Enter);
+    ui.until("Return", shows("chose 2"));
+
+    // Completion is back at once, beside the cursor.
+    ui.types("ec");
+    ui.until("the list", |a| a.tab().unwrap().list_open());
+    assert!(ui.rt.find("suggestions").is_some());
+    ui.key(Key::Escape);
+    assert!(ui.rt.find("suggestions").is_none());
+    ui.typed("ho o");
+    ui.key(Key::Backspace);
+    ui.typed("k-$((1+1))");
+    ui.line_is("echo k-$((1+1))");
+    ui.key(Key::Enter);
+    ui.until("it ran as typed", shows("\nk-2"));
 }
 
 #[test]
@@ -481,7 +540,7 @@ fn the_side_panel_narrows_to_tiles_and_stays_that_way() {
     assert!(!ui.rt.state.rail && !hosts::load_settings().rail);
     assert!(narrow > ui.rt.state.area.0 && wide <= narrow, "the terminal has the room");
     ui.typed("ec");
-    assert_eq!(ui.line(), "ec", "and the keyboard");
+    ui.line_is("ec");
 }
 
 /// Not a test by itself: `ssh` runs it, in the tests that log in with a password.

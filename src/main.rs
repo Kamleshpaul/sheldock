@@ -5,6 +5,7 @@ mod app;
 mod complete;
 mod hosts;
 mod keys;
+mod line;
 mod probe;
 mod screen;
 mod session;

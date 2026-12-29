@@ -14,6 +14,7 @@ use rune::{Drag, Key, KeyEvent, Phase, PopupAnchor, PopupItem, PopupMenu, TextEd
 use crate::complete::{self, Dialect, Facts, Kind, Need, Suggestion};
 use crate::hosts::{self, Host};
 use crate::keys::{self, MAC};
+use crate::line::{Front, Line};
 use crate::probe::{self, Answer, Ask};
 use crate::screen::{self, Frame, Painter};
 use crate::session::{self, Note, Session, Size};
@@ -30,7 +31,8 @@ pub struct Tab {
     pub ended: Option<Option<i32>>,
     pub connected: bool,
     pub cwd: String,
-    pub input: TextEdit,
+    /// The command being typed in the terminal, as far as it's known.
+    pub line: Line,
     pub facts: Facts,
     /// What the shell was last asked, and whether facts predate the last command.
     asked: Option<Need>,
@@ -51,10 +53,6 @@ pub struct Tab {
     seen: String,
     /// The list was dismissed, until the line changes.
     pub hidden: bool,
-    /// Where Up has gone in history, and the line it left.
-    recall: Option<(usize, String)>,
-    /// The user chose to type straight into the terminal.
-    pub direct: bool,
     /// The program is asking for a password or a host key.
     pub secret: bool,
     /// It's a password, which could be the saved one: at login, or for `sudo`.
@@ -77,23 +75,23 @@ impl Tab {
     pub fn live(&self) -> bool {
         self.session.is_ok() && self.ended.is_none()
     }
-    /// Keys go to the terminal rather than the command line.
+    /// What's typed is no command: nothing is completed or kept.
     pub fn raw(&self) -> bool {
-        self.direct || self.secret || self.frame.alt_screen || !self.live()
+        self.secret || self.frame.alt_screen || !self.live()
     }
     pub fn list_open(&self) -> bool {
-        !self.raw() && !self.hidden && !self.suggestions.is_empty()
+        !self.raw() && !self.hidden && self.frame.scrolled == 0 && self.line.known() && !self.suggestions.is_empty()
     }
 
-    fn set_line(&mut self, line: &str) {
-        self.input.clear();
-        self.input.insert(line);
+    /// The grey text, where there's an empty place for it.
+    pub fn ghost(&self) -> Option<&str> {
+        self.ghost.as_deref().filter(|_| !self.raw() && self.frame.scrolled == 0 && self.line.known() && self.line.room > 0)
     }
 
     /// Recomputes suggestions, and asks the host for whatever they lack.
     fn suggest(&mut self) {
         self.picked = None;
-        let line = self.input.text.clone();
+        let line = self.line.text().to_owned();
         self.seen.clone_from(&line);
         self.suggestions = complete::suggest(&line, &self.facts);
         self.ghost = complete::ghost(&line, &self.suggestions);
@@ -101,7 +99,7 @@ impl Tab {
     }
 
     fn ask(&mut self) {
-        let Some(need) = complete::needs(&self.input.text, self.facts.dialect) else { return };
+        let Some(need) = complete::needs(self.line.text(), self.facts.dialect) else { return };
         self.ask_for(need);
     }
 
@@ -159,59 +157,65 @@ impl Tab {
         self.picked = picked.filter(|p| *p < self.suggestions.len());
     }
 
-    /// Runs the command line.
-    fn run(&mut self) {
-        let Ok(s) = &self.session else { return };
-        let line = self.input.text.clone();
-        s.term.lock().scroll_display(Scroll::Bottom);
-        // A tab or an escape typed bare would be a key to the shell.
-        if line.contains(char::is_control) {
-            s.paste(&line);
-            s.write("\r");
-        } else {
-            s.write(format!("{line}\r"));
-        }
+    /// Return was pressed at a prompt.
+    fn ran(&mut self) {
+        let line = self.line.text();
         // As in a shell, a leading space keeps a command out of history. So does not being
         // connected yet: that may be the answer to a login question worded in some new way.
-        if self.connected && !line.trim().is_empty() && !line.starts_with(' ') && self.facts.history.last() != Some(&line) {
-            self.facts.history.push(line);
+        if self.connected && !line.trim().is_empty() && !line.starts_with(' ') && self.facts.history.last().is_none_or(|h| h != line) {
+            self.facts.history.push(line.to_owned());
         }
         self.stale = true;
         self.ran = true;
         self.asked = None;
-        self.recall = None;
         self.hidden = false;
-        self.input.clear();
+        self.line.reset();
+        self.suggest();
+    }
+
+    /// Sends what turns the line into `to`.
+    fn change(&mut self, to: &str) {
+        let keys = self.line.change(to);
+        if let Ok(s) = &self.session {
+            s.write(keys);
+        }
         self.suggest();
     }
 
     fn accept(&mut self, i: usize) {
         let Some(s) = self.suggestions.get(i).cloned() else { return };
-        self.set_line(&s.line);
-        self.recall = None;
-        self.hidden = false;
-        self.suggest();
+        self.change(&s.line);
         // A folder leads on to what's inside; anything else is an answer.
         self.hidden = matches!(s.kind, Kind::History | Kind::File);
     }
 
-    /// Up and Down through history, keeping to lines that begin with what was typed.
-    fn recall(&mut self, back: bool) {
-        let (at, typed) = self.recall.clone().unwrap_or((self.facts.history.len(), self.input.text.clone()));
-        let h = &self.facts.history;
-        let fits = |i: &usize| h[*i].starts_with(&typed) && h[*i] != self.input.text;
-        let next = if back { (0..at.min(h.len())).rev().find(fits) } else { (at + 1..h.len()).find(fits) };
-        match next {
-            Some(i) => {
-                let line = h[i].clone();
-                self.set_line(&line);
-                self.recall = Some((i, typed));
-            }
-            None if !back && self.recall.take().is_some() => self.set_line(&typed),
-            None => return,
+    /// Follows what was just sent to the terminal.
+    fn follow(&mut self, key: &Key, sent: &[u8]) {
+        if self.raw() {
+            // Kept nowhere, not even here.
+            return self.line.reset();
         }
-        self.suggest();
-        self.hidden = true;
+        match (key, sent) {
+            (_, b"\r") if self.line.at_shell() => self.ran(),
+            (_, b"\r" | [3]) => {
+                self.line.reset();
+                self.hidden = false;
+            }
+            (_, b"\x7f") => {
+                self.line.backspace();
+                self.hidden = false;
+            }
+            // Clears the screen, and draws the same line again.
+            (_, [0x0c]) => {}
+            (Key::Text(t), _) if sent == t.as_bytes() => {
+                self.line.insert(t);
+                self.hidden = false;
+            }
+            _ => {
+                self.line.lose();
+                self.hidden = true;
+            }
+        }
     }
 
     fn redraw(&mut self, size: f32, cell: (f32, f32)) {
@@ -222,6 +226,13 @@ impl Tab {
         let line = s.prompt_line();
         self.secret = session::is_secret_prompt(&line);
         self.wants_password = self.secret && line.to_lowercase().contains("password");
+        let front = Front { shell: s.front().shell && !self.raw_screen(), ..s.front() };
+        self.line.read(&s.before_cursor(), front);
+    }
+
+    /// A program is drawing the screen its own way: all of it, or with its own cursor.
+    fn raw_screen(&self) -> bool {
+        self.frame.alt_screen || self.frame.cursor.is_none() && self.frame.scrolled == 0
     }
 }
 
@@ -293,8 +304,8 @@ pub struct App {
     tray_menu: Vec<TrayItem>,
     notes: (Sender<Note>, Receiver<Note>),
     pub wake: Waker,
-    /// Which of the terminal or the command line last had focus given to it.
-    focused: Option<(u32, bool)>,
+    /// Which session's terminal last had focus given to it.
+    focused: Option<u32>,
 }
 
 pub const PAD: f32 = 12.0;
@@ -390,7 +401,7 @@ impl App {
             ended: None,
             connected: false,
             cwd: String::new(),
-            input: TextEdit::new(""),
+            line: Line::default(),
             facts: Facts { values, dialect: if cfg!(windows) && local { Dialect::PowerShell } else { Dialect::Posix }, ..Facts::default() },
             asked: None,
             stale: false,
@@ -404,8 +415,6 @@ impl App {
             picked: None,
             seen: String::new(),
             hidden: false,
-            recall: None,
-            direct: false,
             secret: false,
             wants_password: false,
             frame: Frame::default(),
@@ -822,13 +831,6 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         s.fit();
         changed = true;
     }
-    // Typing, pasting and cutting edit the line directly; this is where that's noticed.
-    if let Some(t) = s.tab_mut().filter(|t| t.input.text != t.seen) {
-        t.hidden = false;
-        t.recall = None;
-        t.suggest();
-        changed = true;
-    }
     if let Some(w) = s.switcher.as_mut().filter(|w| w.query.text != w.seen) {
         w.seen.clone_from(&w.query.text);
         w.picked = 0;
@@ -856,22 +858,30 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     for (i, t) in s.tabs.iter_mut().enumerate() {
         let Ok(session) = &t.session else { continue };
         if session.proxy.dirty.load(Ordering::Acquire) {
+            let prompt = t.line.prompt().map(str::to_owned);
             t.redraw(font, cell);
             t.unread |= i != active;
-            t.outputs += 1;
-            t.stale = true;
-            t.recheck.get_or_insert(Instant::now() + RECHECK);
+            // The echo of typing isn't a sign that anything has happened.
+            if t.ran || !t.line.known() || prompt.as_deref() != t.line.prompt() {
+                t.outputs += 1;
+                t.stale = true;
+                t.recheck.get_or_insert(Instant::now() + RECHECK);
+            }
+            changed = true;
+        }
+        if i == active && t.line.text() != t.seen {
+            t.suggest();
             changed = true;
         }
         // Only while there's a line to complete, or once after a command, for the folder shown.
         if let Some(at) = t.recheck {
             let left = at.saturating_duration_since(Instant::now());
-            if i != active || t.raw() || (t.input.text.is_empty() && !t.ran) {
+            if i != active || t.raw() || (t.line.text().is_empty() && !t.ran) {
                 t.recheck = None;
             } else if left.is_zero() {
                 t.recheck = None;
                 t.ran = false;
-                if t.input.text.is_empty() {
+                if t.line.text().is_empty() {
                     t.ask_for(Need::Dir(String::new()));
                 } else {
                     t.ask();
@@ -906,15 +916,12 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(left);
         }
     }
-    // Focus follows what can be typed into: the terminal for programs, the line for commands.
     if s.form.is_none() && s.switcher.is_none() {
-        let want = s.tab().map(|t| (t.id, t.raw()));
+        let want = s.tab().map(|t| t.id);
         if want != s.focused {
             s.focused = want;
-            match want {
-                Some((_, true)) => tx.focus("terminal", false),
-                Some((_, false)) => tx.focus("composer", false),
-                None => {}
+            if want.is_some() {
+                tx.focus("terminal", false);
             }
             changed = true;
         }
@@ -1022,100 +1029,36 @@ pub fn switcher_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// Keys in the command line, before the editor has them.
-pub fn composer_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.is_command('c') {
-        if s.tab().is_some_and(|t| !t.input.selected().is_empty()) {
-            return false;
-        }
-        if s.copy_or_not(ev, tx) {
-            return true;
-        }
-    }
-    let ev = &keys::for_terminal(ev, MAC);
-    let page = match ev.key {
-        Key::PageUp => Some(Scroll::PageUp),
-        Key::PageDown => Some(Scroll::PageDown),
-        _ => None,
-    };
-    if let Some(p) = page {
-        s.scroll(p);
-        return true;
-    }
-    let Some(t) = s.tab_mut() else { return false };
+/// Keys that work the suggestions. The shell has all the others, and these too when there's
+/// nothing to suggest.
+fn completion_key(t: &mut Tab, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
-    let at_end = t.input.range() == (t.input.text.len(), t.input.text.len());
-    let open = t.list_open();
-    let count = t.suggestions.len();
+    let (open, count) = (t.list_open(), t.suggestions.len());
+    let plain = !m.shift && !m.alt && !m.ctrl && !m.cmd;
     match &ev.key {
-        Key::Text(c) if m.ctrl && !m.alt => {
-            let send = |t: &Tab, b: &str| {
-                if let Ok(s) = &t.session {
-                    s.write(b);
-                }
-            };
-            match c.to_lowercase().as_str() {
-                // Interrupts what's running, and drops the line, as a shell does.
-                "c" | "\x03" => {
-                    send(t, "\x03");
-                    t.input.clear();
-                    t.recall = None;
-                    t.suggest();
-                }
-                "d" | "\x04" if t.input.text.is_empty() => send(t, "\x04"),
-                // Off a Mac it's also undo, while there's something to undo.
-                "z" if !MAC && !t.input.text.is_empty() => return false,
-                "z" | "\x1a" => send(t, "\x1a"),
-                "l" | "\x0c" => send(t, "\x0c"),
-                "u" | "\x15" => {
-                    t.input.clear();
-                    t.suggest();
-                }
-                "p" | "\x10" => t.recall(true),
-                "n" | "\x0e" => t.recall(false),
-                "f" | "\x06" if at_end && t.ghost.is_some() => accept_ghost(t),
-                _ => return false,
-            }
-        }
-        Key::Tab if m.shift && open => pick(t, t.picked.map_or(count - 1, |p| (p + count - 1) % count), tx),
-        Key::Tab if open => {
-            let i = t.picked.unwrap_or(0);
-            t.accept(i);
-        }
-        Key::Tab if t.hidden && !t.suggestions.is_empty() => t.hidden = false,
-        // Never leaves the line: Tab here always means complete.
-        Key::Tab => {}
-        Key::Down if open => pick(t, t.picked.map_or(0, |p| (p + 1) % count), tx),
-        Key::Up if open && t.picked == Some(0) => t.picked = None,
-        Key::Up if open && t.picked.is_some() => pick(t, t.picked.unwrap_or(1) - 1, tx),
-        Key::Up if !t.input.text.contains('\n') => t.recall(true),
-        Key::Down if !t.input.text.contains('\n') => t.recall(false),
-        Key::Right | Key::End if at_end && t.ghost.is_some() && !m.shift && !m.alt => accept_ghost(t),
-        Key::Right if at_end && t.ghost.is_some() && m.alt => {
-            // Option-Right takes one word of it.
-            let g = t.ghost.clone().unwrap_or_default();
-            let lead = g.len() - g.trim_start().len();
-            let n = g[lead..].find(' ').map_or(g.len(), |i| lead + i);
-            t.input.insert(&g[..n]);
-            t.suggest();
-        }
-        Key::Escape if open => t.hidden = true,
-        Key::Enter if m.shift || m.alt => return false,
-        Key::Enter => match t.picked.filter(|_| open) {
-            Some(i) => t.accept(i),
-            None => t.run(),
-        },
+        Key::Tab if open && m.shift && !m.ctrl => pick(t, t.picked.map_or(count - 1, |p| (p + count - 1) % count), tx),
+        Key::Tab if open && plain => t.accept(t.picked.unwrap_or(0)),
+        Key::Down if open && plain => pick(t, t.picked.map_or(0, |p| (p + 1) % count), tx),
+        Key::Up if open && plain && t.picked == Some(0) => t.picked = None,
+        Key::Up if open && plain && t.picked.is_some() => pick(t, t.picked.unwrap_or(1) - 1, tx),
+        Key::Enter if open && plain && t.picked.is_some() => t.accept(t.picked.unwrap_or(0)),
+        Key::Escape if open && plain => t.hidden = true,
+        Key::Right | Key::End if plain && t.ghost().is_some() => accept_ghost(t, false),
+        Key::Text(c) if m.ctrl && !m.alt && matches!(c.as_str(), "f" | "F" | "\x06") && t.ghost().is_some() => accept_ghost(t, false),
+        // Option-Right takes one word of it.
+        Key::Right if m.alt && !m.shift && !m.ctrl && t.ghost().is_some() => accept_ghost(t, true),
         _ => return false,
     }
     true
 }
 
-fn accept_ghost(t: &mut Tab) {
-    if let Some(g) = t.ghost.take() {
-        t.input.insert(&g);
-        t.suggest();
-        t.hidden = true;
-    }
+fn accept_ghost(t: &mut Tab, word: bool) {
+    let g = t.ghost.clone().unwrap_or_default();
+    let lead = g.len() - g.trim_start().len();
+    let n = if word { g[lead..].find(' ').map_or(g.len(), |i| lead + i) } else { g.len() };
+    let line = format!("{}{}", t.line.text(), &g[..n]);
+    t.change(&line);
+    t.hidden = true;
 }
 
 fn pick(t: &mut Tab, i: usize, tx: &mut Tx) {
@@ -1127,22 +1070,21 @@ pub fn accept(s: &mut App, i: usize, tx: &mut Tx) {
     if let Some(t) = s.tab_mut() {
         t.accept(i);
     }
-    tx.focus("composer", false);
+    tx.focus("terminal", false);
 }
 
-/// Pasting over the output goes where typing there does.
 pub fn paste(t: &mut Tab, text: &str, tx: &mut Tx) {
-    if t.raw() {
-        if let Ok(p) = &t.session {
-            p.paste(text);
-        }
-    } else {
-        t.input.insert(&text.replace("\r\n", "\n"));
-        tx.focus("composer", false);
+    let Ok(p) = &t.session else { return };
+    p.term.lock().scroll_display(Scroll::Bottom);
+    p.paste(text);
+    if !t.raw() {
+        t.line.insert(text);
+        t.hidden = false;
     }
+    tx.focus("terminal", false);
 }
 
-/// Keys while the terminal itself has focus.
+/// Keys in the terminal.
 pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('c') && s.copy_or_not(ev, tx) {
         return true;
@@ -1157,7 +1099,7 @@ pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let ev = &keys::for_terminal(ev, MAC);
-    let Some(t) = s.tab() else { return false };
+    let Some(t) = s.tab_mut() else { return false };
     if !t.live() {
         if ev.key == Key::Enter {
             s.reconnect();
@@ -1165,22 +1107,25 @@ pub fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if !t.raw() {
-        // Typing over the output goes to the command line, where completion is.
-        if let Key::Text(c) = &ev.key && !ev.mods.ctrl && !ev.mods.cmd {
-            let c = c.clone();
-            if let Some(t) = s.tab_mut() {
-                t.input.insert(&c);
+    if !t.raw() && t.line.at_shell() {
+        match ev.key {
+            Key::PageUp => {
+                s.scroll(Scroll::PageUp);
+                return true;
             }
-            tx.focus("composer", false);
-            return true;
+            Key::PageDown => {
+                s.scroll(Scroll::PageDown);
+                return true;
+            }
+            _ if completion_key(t, ev, tx) => return true,
+            _ => {}
         }
-        return composer_key(s, ev, tx);
     }
     let Ok(p) = &t.session else { return false };
-    let Some(bytes) = screen::encode(ev, p.mode()) else { return false };
+    let Some(bytes) = keys::mac_editing(ev, MAC).map(|b| vec![b]).or_else(|| screen::encode(ev, p.mode())) else { return false };
     p.term.lock().scroll_display(Scroll::Bottom);
-    p.write(bytes);
+    p.write(bytes.clone());
+    t.follow(&ev.key, &bytes);
     true
 }
 
@@ -1262,16 +1207,9 @@ pub fn drag(s: &mut App, d: &mut Drag, tx: &mut Tx) {
         }
     }
     let plain_click = d.phase == Phase::Up && p.term.lock().selection.is_none();
-    let raw = t.raw();
     t.redraw(font, cell);
-    if plain_click && !raw {
-        tx.focus("composer", false);
-    }
-}
-
-pub fn toggle_direct(s: &mut App, _: &mut Tx) {
-    if let Some(t) = s.tab_mut() {
-        t.direct = !t.direct;
+    if plain_click {
+        tx.focus("terminal", false);
     }
 }
 

@@ -9,7 +9,8 @@ use std::sync::{Arc, OnceLock};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::Line;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Shell};
@@ -17,6 +18,7 @@ use alacritty_terminal::vte::ansi::Rgb;
 use rune::Waker;
 
 use crate::hosts::{self, Host};
+use crate::line::{Before, Front};
 use crate::probe::{Answer, Target};
 use crate::theme;
 #[cfg(unix)]
@@ -110,6 +112,25 @@ pub struct Session {
     pub proxy: Proxy,
     pub size: Size,
     pub target: Target,
+    /// The terminal, to ask which program is in front.
+    #[cfg(unix)]
+    tty: Option<std::fs::File>,
+    /// The shell says when it's reading a command, by asking for bracketed pastes only then.
+    says_when: AtomicBool,
+}
+
+/// Whether a process is a shell, by the name of what it runs.
+#[cfg(unix)]
+fn is_shell(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    let path = {
+        let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let path = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    ["sh", "bash", "zsh", "fish", "ksh", "dash"].contains(&path.trim().rsplit('/').next().unwrap_or_default())
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(1);
@@ -235,13 +256,15 @@ impl Session {
             Target::Local(_) => Target::Local(pty.child().id()),
             t => t,
         };
+        #[cfg(unix)]
+        let tty = pty.file().try_clone().ok();
         let proxy = Proxy { id, notes, wake, dirty: Arc::default(), light: Arc::new(theme::is_light().into()), pty: Arc::default(), size: Arc::new(AtomicU32::new((size.cols as u32) << 16 | size.rows as u32)) };
         let config = Config { scrolling_history: 10_000, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
         let events = EventLoop::new(term.clone(), proxy.clone(), pty, true, false).map_err(|e| format!("Couldn't start: {e}"))?;
         proxy.pty.set(events.channel()).ok();
         events.spawn();
-        Ok(Session { term, proxy, size, target })
+        Ok(Session { term, proxy, size, target, #[cfg(unix)] tty, says_when: AtomicBool::new(false) })
     }
 
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
@@ -294,7 +317,42 @@ impl Session {
         let grid = term.grid();
         let p = grid.cursor.point;
         let row = &grid[Line(p.line.0)];
-        (0..p.column.0).map(|c| row[alacritty_terminal::index::Column(c)].c).collect()
+        (0..p.column.0).map(|c| row[Column(c)].c).collect()
+    }
+
+    /// The text up to the cursor, back to where its line began even if it has wrapped.
+    pub fn before_cursor(&self) -> Before {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let (p, last) = (grid.cursor.point, Column(grid.columns() - 1));
+        let mut from = p.line;
+        while from > grid.topmost_line() && p.line.0 - from.0 < 40 && grid[Line(from.0 - 1)][last].flags.contains(Flags::WRAPLINE) {
+            from -= 1;
+        }
+        let mut text = String::new();
+        for line in from.0..=p.line.0 {
+            let end = if line == p.line.0 { p.column.0 } else { grid.columns() };
+            let row = &grid[Line(line)];
+            for c in (0..end).map(|c| &row[Column(c)]).filter(|c| !c.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)) {
+                text.push(c.c);
+                text.extend(c.zerowidth().into_iter().flatten());
+            }
+        }
+        let row = &grid[p.line];
+        let room = (p.column.0..grid.columns()).take_while(|c| row[Column(*c)].c == ' ').count();
+        Before { text, room, at_end: p.column.0 + room == grid.columns() }
+    }
+
+    /// Who the keys go to. On a host that doesn't say, it's taken to be the shell.
+    pub fn front(&self) -> Front {
+        #[cfg(unix)]
+        if let (Target::Local(pid), Some(tty)) = (&self.target, &self.tty) {
+            let id = unsafe { libc::tcgetpgrp(std::os::fd::AsRawFd::as_raw_fd(tty)) };
+            return Front { id, shell: id == *pid as i32 || is_shell(id) };
+        }
+        let on = self.mode().contains(TermMode::BRACKETED_PASTE);
+        let says = self.says_when.fetch_or(on, Ordering::Relaxed) || on;
+        Front { id: on as i32, shell: on || !says }
     }
 
     /// Text as a paste: bracketed when the program asked for that, so nothing in it runs early.

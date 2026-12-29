@@ -32,7 +32,6 @@ icons! {
     LINK = r#"<path d="M6.8 9.2L9.2 6.8M7.4 5L8.7 3.7A2.55 2.55 0 0 1 12.3 7.3L11 8.6M8.6 11L7.3 12.3A2.55 2.55 0 0 1 3.7 8.7L5 7.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
     REFRESH = r#"<path d="M12.6 8A4.6 4.6 0 1 1 11 4.5M11.3 2.4V4.8H8.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
     TRASH = r#"<path d="M3.5 4.7H12.5M6.3 4.7V3.2H9.7V4.7M4.6 4.7L5.1 12.8H10.9L11.4 4.7M7 7V10.6M9 7V10.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
-    KEYBOARD = r#"<rect x="2.3" y="4.2" width="11.4" height="7.6" rx="1.4" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4.8 6.8H4.9M7 6.8H7.1M9.2 6.8H9.3M11.2 6.8H11.3M5.8 9.4H10.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#;
     FLAG = r#"<path d="M4 8H12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
     VALUE = r#"<circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
 }
@@ -259,8 +258,7 @@ fn welcome(s: &App) -> El {
 fn session(s: &App, t: &Tab) -> El {
     let cell = s.cell();
     let style = c::mono(s.font);
-    let raw = t.raw();
-    let mut screen = el().key("terminal").role("group").label("Terminal").focusable(true).w_full().grow(1.0).min_h(0.0).clip_soft(0.0).cursor(Cursor::Text)
+    let mut screen = el().key("terminal").role("group").label("Terminal").focusable(true).no_focus_ring().w_full().grow(1.0).min_h(0.0).clip_soft(0.0).cursor(Cursor::Text)
         .on_layout_tx(|s: &mut App, r: [f32; 4], _: &mut Tx| {
             if (r[2], r[3]) != s.area {
                 s.area = (r[2], r[3]);
@@ -281,9 +279,29 @@ fn session(s: &App, t: &Tab) -> El {
     if let Ok(p) = &t.session {
         let mut g = grid(p.size.cols, cell.0, cell.1, t.frame.rows.clone()).key("cells").font(style).color(c::TERM_FG()).absolute(0.0, 0.0);
         if let Some((x, y)) = t.frame.cursor {
-            g = g.grid_caret(x, y).grid_caret_color(c::ACCENT().alpha(if raw && t.live() { 0.65 } else { 0.25 }));
+            g = g.grid_caret(x, y).grid_caret_color(c::ACCENT().alpha(if t.live() { 0.65 } else { 0.25 }));
         }
         screen = screen.child(g);
+        if !t.connected && t.live() && !t.secret && t.frame.rows.iter().all(|r| r.text().trim().is_empty()) {
+            screen = screen.child(text("Connecting…").key("connecting").font(style).color(c::FAINT()).absolute(0.0, 0.0));
+        }
+        if let Some((x, y)) = t.frame.cursor {
+            let (x, top) = (x as usize, y as f32 * cell.1);
+            // Some shells list completions of their own below the line. One list is enough.
+            if t.list_open() {
+                screen = screen.child(el().key("cover").w_full().h(p.size.rows as f32 * cell.1).fill(c::TERM_BG()).absolute(0.0, top + cell.1));
+            }
+            // The font is monospaced, so the grey text starts exactly where typing would put it.
+            if let Some(ghost) = t.ghost() {
+                let ahead = columns(&t.line.ahead);
+                let mut room = t.line.room.saturating_sub(ahead);
+                let fits: String = ghost.chars().take_while(|ch| { let w = columns(ch.encode_utf8(&mut [0; 4])); let ok = w <= room; room = room.saturating_sub(w); ok }).collect();
+                screen = screen.child(text(fits).key("ghost").font(style).color(c::FAINT()).absolute((x + ahead) as f32 * cell.0, top));
+            }
+            // Under the start of the command, so the list stays put as it's typed.
+            let from = x.saturating_sub(columns(t.line.text()).saturating_sub(columns(&t.line.ahead)));
+            screen = screen.child(el().key("command").w(cell.0).h(cell.1).absolute(from as f32 * cell.0, top));
+        }
     }
     let mut out = col().key(format!("session-{}", t.id)).w_full().grow(1.0).min_h(0.0).child(col().w_full().grow(1.0).min_h(0.0).px(PAD).pt(PAD).pb(6.0).child(screen));
     if t.frame.scrolled > 0 {
@@ -328,47 +346,11 @@ fn footer(s: &App, t: &Tab) -> El {
     if t.secret {
         return notice(&LOCK, c::ACCENT(), "Answer in the terminal above. It goes straight to the host and isn't saved.".into(), None);
     }
-    if t.frame.alt_screen {
-        return el().h(0.0);
-    }
-    if t.direct {
-        return notice(&KEYBOARD, c::MUTED(), "Typing straight into the terminal. Completion is off.".into(), Some(button("composer-on", None, "Use command line", false).on_press(app::toggle_direct)));
-    }
-    composer(s, t)
-}
-
-fn composer(s: &App, t: &Tab) -> El {
-    let style = c::mono(s.font);
-    let cell = s.cell();
-    let line = &t.input.text;
-    let at_end = t.input.range() == (line.len(), line.len());
-    let mut field = el().key("line").grow(1.0).min_w(0.0).child(
-        text_input(&t.input, style).key("composer").role("combobox").label("Command").expanded(t.list_open()).w_full().color(c::TEXT()).caret_color(c::ACCENT()).spellcheck(false)
-            .placeholder(if t.connected { "Run a command" } else { "Connecting…" }, c::FAINT())
-            .on_edit(|s: &mut App| match s.tabs.get_mut(s.active) {
-                Some(t) => &mut t.input,
-                // The tab closed under a last keystroke: it has nowhere better to go.
-                None => &mut s.filter,
-            }),
-    );
-    if let Some(g) = t.ghost.as_ref().filter(|_| at_end && !line.contains('\n')) {
-        // The font is monospaced, so the grey text starts exactly where typing would put it.
-        let x = unicode_columns(line) as f32 * cell.0;
-        field = field.child(text(g.clone()).key("ghost").font(style).color(c::FAINT()).absolute(x, 0.0));
-    }
-    let place = if t.cwd.is_empty() { t.title.clone() } else { short_path(&t.cwd) };
-    let meta = row().w_full().gap(10.0).items_center()
-        .child(text(place).key("cwd").font(SMALL).color(c::MUTED()).truncate_head())
-        .child(spacer())
-        .child(row().key("direct").role("button").focusable(true).label("Type directly into the terminal").help("For programs that react to single keys").px(6.0).h(20.0).gap(5.0).radius(5.0).center().hover(c::HOVER()).child(icon(&KEYBOARD, 16.0).color(c::MUTED())).child(text("Type directly").font(SMALL).color(c::MUTED())).on_press(app::toggle_direct));
-    col().key("composer-box").w_full().px(14.0).pt(8.0).pb(12.0).gap(6.0).fill(c::RAISED()).border_sides([1.0, 0.0, 0.0, 0.0], c::LINE())
-        .on_key_preview(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| if tx.focused() == Some("composer") { app::composer_key(s, ev, tx) } else { false })
-        .child(meta)
-        .child(row().key("composer-row").w_full().gap(8.0).child(text("❯").font(style).color(c::ACCENT())).child(field))
+    el().h(0.0)
 }
 
 /// Columns a line takes in the terminal's font, wide characters counting twice.
-fn unicode_columns(s: &str) -> usize {
+fn columns(s: &str) -> usize {
     s.chars().map(|ch| if matches!(ch as u32, 0x1100..=0x115f | 0x2e80..=0xa4cf | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0x1f300..=0x1faff) { 2 } else { 1 }).sum()
 }
 
@@ -406,12 +388,12 @@ fn suggestions(s: &App, t: &Tab) -> El {
     }
     let hint = |k: &str, w: &str| row().gap(5.0).child(text(k.to_owned()).font(SMALL).color(c::MUTED())).child(text(w.to_owned()).font(SMALL).color(c::FAINT()));
     let mut hints = row().w_full().h(26.0).px(8.0).gap(14.0).items_center().child(hint("Tab", "complete")).child(hint("↑↓", "choose"));
-    if t.ghost.is_some() {
+    if t.ghost().is_some() {
         hints = hints.child(hint("→", "take grey text"));
     }
     hints = hints.child(hint("esc", "hide"));
     let _ = s;
-    col().key("suggestions").role("listbox").label("Suggestions").w(480.0).padding(5.0).radius(10.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow()).anchored("composer-row", Side::Top, Align::Start, 34.0).child(list).child(hints)
+    col().key("suggestions").role("listbox").label("Suggestions").w(480.0).padding(5.0).radius(10.0).fill(c::RAISED()).border(1.0, c::ACTIVE()).box_shadow(shadow()).anchored("command", Side::Bottom, Align::Start, 6.0).child(list).child(hints)
 }
 
 // ── Switcher ────────────────────────────────────────────────────────────────────────────────
