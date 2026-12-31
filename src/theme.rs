@@ -53,7 +53,7 @@ pub fn set_light(on: bool) -> bool {
 }
 
 macro_rules! colors {
-    ($($name:ident = $dark:literal, $light:literal;)*) => { $( pub fn $name() -> Color { Color::srgb(if is_light() { $light } else { $dark }) } )* };
+    ($($(#[$about:meta])* $name:ident = $dark:literal, $light:literal;)*) => { $( $(#[$about])* pub fn $name() -> Color { Color::srgb(if is_light() { $light } else { $dark }) } )* };
 }
 
 colors! {
@@ -72,6 +72,9 @@ colors! {
     ON_ACCENT = 0x1d1306, 0xffffff;
     OK = 0x7fc48a, 0x2b7a3d;
     BAD = 0xf0857c, 0xb3342b;
+    /// The two lines of a chart, told apart by anyone and clear of the background.
+    LINE_A = 0xc27a1f, 0xa14f00;
+    LINE_B = 0x4a86d8, 0x2560ad;
     SELECTION = 0x4a4436, 0xf5dfbd;
 }
 
@@ -138,6 +141,7 @@ mod tests {
                 ("accent, sidebar", ACCENT(), SIDEBAR()),
                 ("button", ON_ACCENT(), ACCENT()),
                 ("bad", BAD(), RAISED()),
+                ("danger button", ON_ACCENT(), BAD()),
                 ("selection", TERM_FG(), SELECTION()),
             ] {
                 assert!(ratio(ink, on) >= 4.4, "{name}, light={light}: {}", ratio(ink, on));

@@ -608,3 +608,101 @@ fn a_saved_password_is_given_once_and_never_written_down() {
     ui.menu("more-pw", "forget");
     assert!(!ui.rt.state.has_password(&host) && vault::get(&account).is_err() && ui.rt.find("copy-password").is_none());
 }
+
+/// A program listening on a port of its own, which can be deaf to being asked to end.
+struct Listener(Child, u16);
+
+impl Listener {
+    fn new(deaf: bool) -> Listener {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (exe, code) = if cfg!(windows) {
+            ("powershell.exe", format!("$l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,{port});$l.Start();Start-Sleep 300"))
+        } else {
+            ("/usr/bin/perl", format!("use IO::Socket::INET; $SIG{{TERM}}='IGNORE' if {}; my $l=IO::Socket::INET->new(LocalAddr=>'127.0.0.1',LocalPort=>{port},Listen=>1) or die; sleep 300", u8::from(deaf)))
+        };
+        let child = Command::new(exe).args([if cfg!(windows) { "-Command" } else { "-e" }, &code]).stdin(Stdio::null()).spawn().unwrap();
+        Listener(child, port)
+    }
+    fn key(&self) -> String {
+        format!("port-tcp-{}-{}", self.1, self.0.id())
+    }
+    fn listed(&self, a: &App) -> bool {
+        a.monitor.ports.iter().flatten().any(|p| p.port == self.1 && p.pid == self.0.id())
+    }
+    fn runs(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+#[test]
+fn a_port_is_freed_once_confirmed() {
+    let mut l = Listener::new(false);
+    let mut ui = Ui::new();
+    ui.press("ports");
+    ui.until("the port", |a| l.listed(a));
+    // Rows can be scrolled out of reach, so leave only this one.
+    ui.typed(&l.1.to_string());
+    let p = ui.rt.state.monitor.ports.iter().flatten().find(|p| p.port == l.1).unwrap().clone();
+    assert!(p.ours && !p.open && p.command.contains(&l.1.to_string()), "{p:?}");
+
+    // Return, pressed without looking, Escape and Cancel all end nothing.
+    ui.press(&l.key());
+    ui.key(Key::Enter);
+    assert!(l.runs() && ui.rt.state.ending.as_ref().is_none_or(|e| e.asked.is_none()));
+    ui.key(Key::Escape);
+    assert!(ui.rt.state.ending.is_none() && l.runs());
+    ui.press(&l.key());
+    ui.press("end-cancel");
+    assert!(ui.rt.state.ending.is_none() && l.runs());
+
+    ui.press(&l.key());
+    ui.press("end-confirm");
+    ui.until("it ended", |a| a.ending.is_none());
+    assert!(!l.listed(&ui.rt.state));
+    assert_eq!(ui.rt.state.toast.as_ref().unwrap().0, format!("{} ended. Port {} is free", p.name, l.1));
+    l.0.wait().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_wont_end_is_only_forced_when_asked_again() {
+    let mut l = Listener::new(true);
+    let mut ui = Ui::new();
+    ui.press("ports");
+    ui.until("the port", |a| l.listed(a));
+    ui.typed(&l.1.to_string());
+    ui.press(&l.key());
+    ui.press("end-confirm");
+    ui.until("it won't", |a| a.ending.as_ref().is_some_and(|e| e.stuck));
+    assert!(l.runs());
+    ui.press("end-confirm");
+    ui.until("it's gone", |a| a.ending.is_none());
+    l.0.wait().unwrap();
+}
+
+#[test]
+fn resources_are_read_until_the_page_is_left() {
+    let mut ui = Ui::new();
+    ui.press("welcome-shell");
+    ui.until("the shell", |a| a.tab().is_some_and(|t| t.connected));
+    ui.press("resources");
+    ui.until("readings", |a| a.monitor.usage.len() > 2);
+    let now = ui.rt.state.monitor.usage.back().unwrap().clone();
+    assert!(now.memory > 0 && now.memory_total >= now.memory && now.processes.len() > 5);
+    for card in ["card-cpu", "card-memory", "card-network", "card-disk", "card-storage"] {
+        assert!(ui.rt.find(card).is_some(), "{card}");
+    }
+    // Command-W leaves the page, not the session under it, which then has the keys again.
+    ui.chord(Key::Command('w'), |m| (m.cmd, m.shift) = (true, !keys::MAC));
+    assert!(ui.rt.state.page.is_none() && ui.rt.state.monitor.usage.is_empty());
+    assert_eq!(ui.rt.state.tabs.len(), 1);
+    #[cfg(unix)]
+    ui.types("ls");
+}

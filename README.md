@@ -17,6 +17,8 @@
 - **Tabs.** Several hosts and local shells at once, with a notice and a Reconnect button when one drops.
 - **Menu bar item** (the tray, on Windows). Jump to a session or connect to a host from anywhere. Closing the window keeps sessions running.
 - **Saved passwords** (Mac only). Kept in the Keychain, never in a file. They log you in, and can be copied unseen for `sudo`.
+- **Ports.** See which program is using each port on your computer, and end it after confirming. On a Mac, that's the programs you're running, not the system's own.
+- **Resources.** CPU, memory, GPU, network, disk and storage as they're used, with the busiest processes.
 - **Light and dark themes.** Follows the system, or pick one.
 - **Plain `ssh` underneath.** Your keys, agent, `known_hosts` and config all apply. A password is only kept if you save it.
 

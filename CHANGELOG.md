@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Ports: what's using each port on this computer. Choose one to end its program, after confirming
+- Resources: CPU, memory, GPU, network, disk and storage as they're used, and the busiest processes
+
 ## 0.2.1
 
 - You type at the shell's prompt, with suggestions beside the cursor. The command line at the bottom is gone

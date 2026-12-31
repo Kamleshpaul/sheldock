@@ -6,17 +6,19 @@ mod complete;
 mod hosts;
 mod keys;
 mod line;
+mod pages;
 mod probe;
 mod screen;
 mod session;
 mod specs;
+mod system;
 mod theme;
 mod ui;
 mod vault;
 
 use rune::{AppSpec, Chrome, MenuItem, Shortcut, Tray, TrayEvent, TrayIcon, TraySpec, Tx};
 
-use app::App;
+use app::{App, Page};
 use theme::Theme;
 
 fn build() -> rune::App<App> {
@@ -63,6 +65,9 @@ fn menu(theme: Theme) -> Vec<MenuItem<App>> {
         item("Smaller Text", "View", keys::shortcut('-'), |s, _| s.zoom(-1.0)),
         item("Actual Size", "View", keys::shortcut('0'), |s, _| s.zoom(0.0)),
         item("Toggle Side Panel", "View", keys::shortcut('b'), |s, _| if s.form.is_none() { s.toggle_rail() }),
+        MenuItem::separator().menu("View"),
+        MenuItem::new("Ports", |s: &mut App, tx: &mut Tx| s.open_page(Page::Ports, tx)).menu("View"),
+        MenuItem::new("Resources", |s: &mut App, tx: &mut Tx| s.open_page(Page::Resources, tx)).menu("View"),
         MenuItem::separator().menu("View"),
     ];
     out.extend(Theme::ALL.map(|t| {

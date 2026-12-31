@@ -15,6 +15,8 @@ publish = false
 alacritty_terminal = "0.26.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# How busy the computer is.
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "gpu", "network", "system"] }
 
 # Only the parts used: no video, web, PDF or extra image formats, which take a while to compile.
 [dependencies.rune]

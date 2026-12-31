@@ -119,18 +119,23 @@ pub struct Session {
     says_when: AtomicBool,
 }
 
-/// Whether a process is a shell, by the name of what it runs.
+/// The path of what a process runs, or as much as the system tells.
 #[cfg(unix)]
-fn is_shell(pid: i32) -> bool {
+pub fn program(pid: i32) -> String {
     #[cfg(target_os = "macos")]
-    let path = {
+    {
         let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
         String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
-    };
+    }
     #[cfg(not(target_os = "macos"))]
-    let path = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    ["sh", "bash", "zsh", "fish", "ksh", "dash"].contains(&path.trim().rsplit('/').next().unwrap_or_default())
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default()
+}
+
+/// Whether a process is a shell, by the name of what it runs.
+#[cfg(unix)]
+fn is_shell(pid: i32) -> bool {
+    ["sh", "bash", "zsh", "fish", "ksh", "dash"].contains(&program(pid).trim().rsplit('/').next().unwrap_or_default())
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(1);

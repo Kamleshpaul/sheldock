@@ -1,6 +1,6 @@
 //! The app's state and what happens to it. `ui` draws it; nothing here draws.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use crate::screen::{self, Frame, Painter};
 use crate::session::{self, Note, Session, Size};
 use crate::specs::Gen;
 use crate::theme::{self, Theme};
+use crate::system::{self, Port, Sample, Usage, Watch};
 use crate::vault;
 
 pub struct Tab {
@@ -273,6 +274,40 @@ pub enum Place {
     Address(String),
 }
 
+/// What can be in front instead of a session.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Page {
+    Ports,
+    Resources,
+}
+
+/// A program about to be ended, once that's confirmed.
+pub struct Ending {
+    pub port: Port,
+    /// The other ports it has open, which go with it.
+    pub others: Vec<u16>,
+    /// When it was asked to end.
+    pub asked: Option<Instant>,
+    /// It was asked a while ago, and is still there.
+    pub stuck: bool,
+    pub error: Option<String>,
+}
+
+/// What the pages show, kept only while one is open.
+#[derive(Default)]
+pub struct Monitor {
+    watch: Option<Watch>,
+    pub ports: Option<Vec<Port>>,
+    /// The last minute, the latest at the back.
+    pub usage: VecDeque<Usage>,
+    pub error: Option<String>,
+    /// Which chart is pointed at, and how far along it.
+    pub at: Option<(&'static str, f32)>,
+}
+
+/// Readings a chart is wide.
+pub const MINUTE: usize = 60;
+
 pub struct App {
     pub saved: Vec<Host>,
     pub config: Vec<Host>,
@@ -286,6 +321,12 @@ pub struct App {
     /// Counts changes of session, to order them by last use.
     turns: u64,
     in_front: Option<u32>,
+    pub page: Option<Page>,
+    pub monitor: Monitor,
+    pub port_filter: TextEdit,
+    pub ending: Option<Ending>,
+    /// Processes are listed by memory, not CPU.
+    pub by_memory: bool,
     pub toast: Option<(String, Instant)>,
     pub theme: Theme,
     /// The side panel shows only tiles.
@@ -312,6 +353,8 @@ pub const PAD: f32 = 12.0;
 /// Long enough that a program printing without end isn't chased.
 const RECHECK: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_secs(4);
+/// How long a program has to end by itself before forcing it is offered.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 pub fn init() -> App {
     #[cfg(unix)]
@@ -332,6 +375,11 @@ pub fn init() -> App {
         switcher: None,
         turns: 0,
         in_front: None,
+        page: None,
+        monitor: Monitor::default(),
+        port_filter: TextEdit::new(""),
+        ending: None,
+        by_memory: false,
         toast: None,
         theme: settings.theme,
         rail: settings.rail,
@@ -382,6 +430,7 @@ impl App {
     pub fn connect(&mut self, host: Option<Host>) {
         let tab = self.new_tab(host);
         self.switcher = None;
+        self.close_page();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.filter.clear();
@@ -442,16 +491,101 @@ impl App {
 
     pub fn select_tab(&mut self, i: usize) {
         if i < self.tabs.len() {
+            self.close_page();
             self.active = i;
         }
     }
 
     /// Closes what's in front: a dialog before the session behind it.
     pub fn close_front(&mut self, tx: &mut Tx) {
-        if self.form.take().is_some() || self.switcher.take().is_some() {
+        if self.form.take().is_some() || self.ending.take().is_some() || self.switcher.take().is_some() {
             return;
         }
+        if self.page.is_some() {
+            return self.close_page();
+        }
         if self.tabs.is_empty() { tx.close_window() } else { self.close_tab(self.active) }
+    }
+
+    pub fn open_page(&mut self, page: Page, tx: &mut Tx) {
+        if self.form.is_some() || self.ending.is_some() || self.page == Some(page) {
+            return;
+        }
+        self.switcher = None;
+        let wake = self.wake.clone();
+        let watch = match page {
+            Page::Ports => Watch::ports(wake),
+            Page::Resources => Watch::usage(wake),
+        };
+        self.page = Some(page);
+        self.monitor = Monitor { watch: Some(watch), ..Monitor::default() };
+        self.port_filter.clear();
+        if page == Page::Ports {
+            tx.focus("port-filter", false);
+        }
+    }
+
+    pub fn close_page(&mut self) {
+        self.page = None;
+        self.ending = None;
+        self.monitor = Monitor::default();
+        self.focused = None;
+    }
+
+    /// Asks whether to end the program on a port.
+    pub fn ask_to_end(&mut self, port: &Port, tx: &mut Tx) {
+        let mut others: Vec<u16> = self.monitor.ports.iter().flatten().filter(|p| p.pid == port.pid && p.port != port.port).map(|p| p.port).collect();
+        others.sort();
+        others.dedup();
+        self.ending = Some(Ending { port: port.clone(), others, asked: None, stuck: false, error: None });
+        // So that Return, pressed without looking, ends nothing.
+        tx.focus("end-cancel", false);
+    }
+
+    pub fn end_it(&mut self) {
+        let Some(e) = &mut self.ending else { return };
+        if e.asked.is_some() && !e.stuck {
+            return;
+        }
+        match system::end(&e.port, e.stuck) {
+            Ok(()) => (e.asked, e.stuck, e.error) = (Some(Instant::now()), false, None),
+            Err(why) => e.error = Some(why),
+        }
+    }
+
+    /// Takes in a new list of ports, and sees whether what was asked to end has.
+    fn new_ports(&mut self, ports: Vec<Port>) {
+        if let Some(e) = &mut self.ending {
+            let p = &e.port;
+            if ports.iter().any(|x| x.is(p)) {
+                e.stuck |= e.asked.is_some_and(|at| at.elapsed() > PATIENCE);
+            } else {
+                let said = match ports.iter().find(|x| (x.tcp, x.port) == (p.tcp, p.port)) {
+                    // Whatever keeps it running has started it again.
+                    Some(x) => format!("{} ended, but port {} was taken again by {} ({})", p.name, p.port, x.name, x.pid),
+                    None => format!("{} ended. Port {} is free", p.name, p.port),
+                };
+                self.ending = None;
+                self.say(said);
+            }
+        }
+        self.monitor.ports = Some(ports);
+    }
+
+    fn read_monitor(&mut self) -> bool {
+        let Some(new) = self.monitor.watch.as_ref().and_then(Watch::take) else { return false };
+        self.monitor.error = None;
+        match new {
+            Sample::Ports(Ok(p)) => self.new_ports(p),
+            Sample::Usage(Ok(u)) => {
+                self.monitor.usage.push_back(*u);
+                if self.monitor.usage.len() > MINUTE {
+                    self.monitor.usage.pop_front();
+                }
+            }
+            Sample::Ports(Err(e)) | Sample::Usage(Err(e)) => self.monitor.error = Some(e),
+        }
+        true
     }
 
     /// Return in the search field: the host called that, the first match, or the text itself as
@@ -747,7 +881,9 @@ impl App {
 
     pub fn clear_screen(&mut self) {
         let (font, cell) = (self.font, self.cell());
-        if let Some(t) = self.tab_mut().filter(|t| t.live()) {
+        // Not one that's out of sight.
+        let seen = self.page.is_none();
+        if let Some(t) = self.tab_mut().filter(|t| seen && t.live()) {
             if let Ok(s) = &t.session {
                 s.term.lock().grid_mut().clear_history();
                 // Not into a password.
@@ -793,7 +929,7 @@ impl App {
 
 /// Runs before each frame: takes what background threads sent.
 pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = s.read_monitor();
     let (font, cell) = (s.font, s.cell());
     while let Ok(n) = s.notes.1.try_recv() {
         changed = true;
@@ -916,7 +1052,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(left);
         }
     }
-    if s.form.is_none() && s.switcher.is_none() {
+    if s.form.is_none() && s.switcher.is_none() && s.page.is_none() {
         let want = s.tab().map(|t| t.id);
         if want != s.focused {
             s.focused = want;
@@ -981,7 +1117,7 @@ pub fn tray_pick(s: &mut App, id: &str, tx: &mut Tx) {
 
 /// Shortcuts that work wherever focus is.
 pub fn on_shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.form.is_some() {
+    if s.form.is_some() || s.ending.is_some() {
         return false;
     }
     if ev.key == Key::Tab && ev.mods.ctrl {

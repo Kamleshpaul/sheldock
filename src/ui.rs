@@ -4,18 +4,21 @@ use std::collections::HashMap;
 
 use rune::{Align, Color, Cursor, Cx, El, Icon, KeyEvent, Shadow, Side, TextEdit, Tx, col, el, grid, icon, row, spacer, text, text_input};
 
-use crate::app::{self, App, Form, PAD, Place, Switcher, Tab};
+use crate::app::{self, App, Form, PAD, Page, Place, Switcher, Tab};
 use crate::complete::Kind;
 use crate::hosts::Host;
 use crate::keys;
+use crate::pages;
 use crate::theme::{self as c, SMALL, TITLE, Theme, UI, UI_MED};
 use crate::vault;
 
 macro_rules! icons {
-    ($($name:ident = $body:literal;)*) => { $( static $name: Icon = Icon { name: stringify!($name), view: 16.0, body: $body }; )* };
+    ($($name:ident = $body:literal;)*) => { $( pub static $name: Icon = Icon { name: stringify!($name), view: 16.0, body: $body }; )* };
 }
 icons! {
     PLUS = r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
+    PORT = r#"<circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M5 11.2A4.4 4.4 0 0 1 5 4.8M11 4.8A4.4 4.4 0 0 1 11 11.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#;
+    GAUGE = r#"<path d="M3 12.5V9.5M6.33 12.5V5.5M9.67 12.5V7.8M13 12.5V3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#;
     CLOSE = r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
     SEARCH = r#"<circle cx="7" cy="7" r="3.75" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M10 10L12.75 12.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#;
     PROMPT = r#"<path d="M3.5 4.5L7 8L3.5 11.5M8.5 11.5H12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#;
@@ -36,11 +39,11 @@ icons! {
     VALUE = r#"<circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.2" fill="none"/>"#;
 }
 
-fn icon_button(key: impl Into<String>, i: &'static Icon, name: &str) -> El {
+pub fn icon_button(key: impl Into<String>, i: &'static Icon, name: &str) -> El {
     row().key(key.into()).role("button").label(name).help(name).focusable(true).size(24.0, 24.0).radius(6.0).center().hover(c::ACTIVE()).child(icon(i, 16.0).color(c::MUTED()))
 }
 
-fn button(key: &str, glyph: Option<&'static Icon>, label: &str, primary: bool) -> El {
+pub fn button(key: &str, glyph: Option<&'static Icon>, label: &str, primary: bool) -> El {
     let (bg, fg, over) = if primary { (c::ACCENT(), c::ON_ACCENT(), c::ACCENT().mix(Color::WHITE, 0.15)) } else { (c::ACTIVE(), c::TEXT(), c::ACTIVE().mix(c::TEXT(), 0.08)) };
     row().key(key.to_owned()).role("button").label(label).focusable(true).h(30.0).px(14.0).radius(7.0).gap(6.0).center().fill(bg).hover(over).children(glyph.map(|g| icon(g, 16.0).color(fg))).child(text(label.to_owned()).font(UI_MED).color(fg))
 }
@@ -50,12 +53,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Terminals are drawn ahead of the view, so have them drawn again.
         (s.wake)();
     }
-    let main = col().grow(1.0).h_full().min_w(0.0).fill(c::TERM_BG()).child(tabs(s)).child(match s.tab() {
-        Some(t) => session(s, t),
-        None => welcome(s),
+    let main = col().grow(1.0).h_full().min_w(0.0).fill(c::TERM_BG()).child(tabs(s)).child(match (s.page, s.tab()) {
+        (Some(Page::Ports), _) => pages::ports(s),
+        (Some(Page::Resources), _) => pages::resources(s),
+        (None, Some(t)) => session(s, t),
+        (None, None) => welcome(s),
     });
     let mut root = row().key("root").w_full().h_full().fill(c::SIDEBAR()).child(sidebar(s)).child(main);
-    if let Some(t) = s.tab().filter(|t| t.list_open()) {
+    if let Some(t) = s.tab().filter(|t| s.page.is_none() && t.list_open()) {
         root = root.child(suggestions(s, t));
     }
     if let Some((m, _)) = &s.toast {
@@ -68,13 +73,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(f) = &s.form {
         root = root.child(form(f));
     }
+    if let Some(e) = &s.ending {
+        root = root.child(pages::ending(e));
+    }
     if let Some(w) = &s.switcher {
         root = root.child(switcher(s, w));
     }
     root
 }
 
-fn shadow() -> Shadow {
+pub fn shadow() -> Shadow {
     Shadow { x: 0.0, y: 8.0, blur: 28.0, spread: 0.0, color: Color::BLACK.alpha(if c::is_light() { 0.16 } else { 0.45 }), inset: false }
 }
 
@@ -132,7 +140,16 @@ fn panel(s: &App, side: El, servers: &[&Host], git: &[&Host], tiles: &Tiles) -> 
         .on_press(|s: &mut App| s.connect(None));
     side.child(row().key("drag").w_full().h(44.0).pr(10.0).gap(2.0).items_center().window_drag().child(spacer()).child(theme_button()).child(rail_button("Collapse side panel")))
         .child(search).child(el().h(8.0)).child(list)
-        .child(row().w_full().padding(8.0).border_sides([1.0, 0.0, 0.0, 0.0], c::LINE()).child(local))
+        .child(col().w_full().padding(8.0).gap(1.0).border_sides([1.0, 0.0, 0.0, 0.0], c::LINE()).children(PAGES.map(|p| page_row(s, p))).child(local))
+}
+
+const PAGES: [(Page, &str, &Icon, &str); 2] = [(Page::Ports, "ports", &PORT, "Ports"), (Page::Resources, "resources", &GAUGE, "Resources")];
+
+fn page_row(s: &App, (page, key, glyph, name): (Page, &str, &'static Icon, &str)) -> El {
+    let on = s.page == Some(page);
+    row().key(key.to_owned()).role("button").label(name.to_owned()).a11y_selected(on).focusable(true).w_full().h(34.0).px(10.0).gap(10.0).radius(7.0).items_center().fill(if on { c::ACTIVE() } else { Color::TRANSPARENT }).hover(if on { c::ACTIVE() } else { c::HOVER() })
+        .child(icon(glyph, 16.0).color(c::MUTED())).child(text(name.to_owned()).font(UI).color(c::TEXT()))
+        .on_press(move |s: &mut App, tx: &mut Tx| s.open_page(page, tx))
 }
 
 /// The side panel at its narrowest: a tile for each host, named when pointed at.
@@ -160,6 +177,7 @@ fn rail(s: &App, side: El, servers: &[&Host], git: &[&Host], tiles: &Tiles) -> E
         .child(rail_button("Expand side panel").help_side(Side::Right)).child(el().h(4.0))
         .child(icon_button("rail-search", &SEARCH, &format!("Go to a session or host ({})", keys::label('P'))).help_side(Side::Right).on_press(|s: &mut App, tx: &mut Tx| s.switch(false, tx)))
         .child(line()).child(list).child(line())
+        .children(PAGES.map(|(page, key, glyph, name)| icon_button(key, glyph, name).help_side(Side::Right).mb(4.0).fill(if s.page == Some(page) { c::ACTIVE() } else { Color::TRANSPARENT }).on_press(move |s: &mut App, tx: &mut Tx| s.open_page(page, tx))))
         .child(theme_button().help_side(Side::Right)).child(el().h(4.0))
         .child(icon_button("local-shell", &PROMPT, &format!("New local shell ({})", keys::label('T'))).help_side(Side::Right).on_press(|s: &mut App| s.connect(None)))
         .child(el().h(12.0))
@@ -194,7 +212,7 @@ fn tile(s: &App, h: &Host, tiles: &Tiles, size: f32) -> El {
 }
 
 fn in_front(s: &App, h: &Host) -> bool {
-    s.tab().and_then(|t| t.host.as_ref()).is_some_and(|x| x.id == h.id)
+    s.tab().filter(|_| s.page.is_none()).and_then(|t| t.host.as_ref()).is_some_and(|x| x.id == h.id)
 }
 
 fn host_row(s: &App, h: &Host, tiles: &Tiles) -> El {
@@ -232,7 +250,7 @@ fn rail_tile(s: &App, h: &Host, tiles: &Tiles) -> El {
 fn tabs(s: &App) -> El {
     let mut bar = row().key("tabs").role("tablist").label("Sessions").w_full().h(44.0).px(8.0).gap(4.0).items_center().window_drag().border_sides([0.0, 0.0, 1.0, 0.0], c::LINE());
     for (i, t) in s.tabs.iter().enumerate() {
-        let on = i == s.active;
+        let on = i == s.active && s.page.is_none();
         let dot = if !t.live() { c::BAD() } else if !t.connected { c::ACCENT() } else { c::OK() };
         bar = bar.child(
             row().key(format!("tab-{}", t.id)).role("tab").label(t.name()).a11y_selected(on).focusable(true).h(30.0).min_w(64.0).max_w(200.0).shrink().pl(10.0).pr(4.0).gap(8.0).radius(7.0).items_center()
