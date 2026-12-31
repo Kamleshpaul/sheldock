@@ -1,6 +1,6 @@
 [package]
 name = "sheldock"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2024"
 description = "A native SSH manager and terminal with Warp-style completion, built on Rune."
 license = "MIT"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 - Ports: what's using each port on this computer. Choose one to end its program, after confirming
 - Resources: CPU, memory, GPU, network, disk and storage as they're used, and the busiest processes
